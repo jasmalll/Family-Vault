@@ -3,6 +3,8 @@ import 'dart:typed_data';
 import 'package:family_vault/app/theme.dart';
 import 'package:family_vault/core/security/auto_lock.dart';
 import 'package:family_vault/core/security/password_hasher.dart';
+import 'package:family_vault/shared/models/doc_category.dart';
+import 'package:family_vault/shared/section_icons.dart';
 import 'package:flutter/material.dart' show Brightness;
 import 'package:flutter_test/flutter_test.dart';
 
@@ -42,5 +44,18 @@ void main() {
     expect(AppTheme.dark.useMaterial3, isTrue);
     expect(AppTheme.light.brightness, Brightness.light);
     expect(AppTheme.dark.brightness, Brightness.dark);
+  });
+  test('document categories map keys and fall back to Other', () {
+    expect(DocCategory.fromKey('id_proofs'), DocCategory.idProofs);
+    expect(DocCategory.fromKey('photos_pdfs'), DocCategory.photosPdfs);
+    expect(DocCategory.fromKey('nope'), DocCategory.other);
+    expect(DocCategory.values.length, 6);
+  });
+
+  test('section icons resolve for seeded and custom sections', () {
+    expect(sectionIcon('member_father', 'person'), isNotNull);
+    expect(sectionIcon('bills', 'receipt'), isNotNull);
+    expect(sectionIcon('some-uuid', 'unknown-key'), isNotNull);
+    expect(kSectionIcons.containsKey('folder'), isTrue);
   });
 }

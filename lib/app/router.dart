@@ -3,22 +3,34 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../features/auth/application/auth_controller.dart';
-import '../features/auth/presentation/login_screen.dart';
 import '../features/auth/presentation/lock_screen.dart';
+import '../features/auth/presentation/login_screen.dart';
 import '../features/auth/presentation/setup_screen.dart';
-import '../features/home/bootstrap_screen.dart';
+import '../features/home/presentation/home_screen.dart';
+import '../features/sections/presentation/category_screen.dart';
+import '../features/sections/presentation/section_screen.dart';
 
 const _authRoutes = ['/splash', '/setup', '/login', '/lock'];
+
+final _rootNavigatorKey = GlobalKey<NavigatorState>();
 
 /// The router follows the auth stage. Protected routes are unreachable unless
 /// the stage is `unlocked`. There is no public sign-up route; /setup only
 /// exists while the device has no account.
 final routerProvider = Provider<GoRouter>((ref) {
   final stage = ValueNotifier<AuthStage>(ref.read(authControllerProvider));
-  ref.listen<AuthStage>(authControllerProvider, (_, next) => stage.value = next);
+  ref.listen<AuthStage>(authControllerProvider, (_, next) {
+    stage.value = next;
+    if (next != AuthStage.unlocked) {
+      // Close any open dialog, menu or sheet so nothing stays on screen
+      // above the lock screen. Page routes are left to the redirect below.
+      _rootNavigatorKey.currentState?.popUntil((r) => r is! PopupRoute);
+    }
+  });
   ref.onDispose(stage.dispose);
 
   return GoRouter(
+    navigatorKey: _rootNavigatorKey,
     initialLocation: '/',
     refreshListenable: stage,
     redirect: (context, state) {
@@ -36,7 +48,26 @@ final routerProvider = Provider<GoRouter>((ref) {
       return loc == target ? null : target;
     },
     routes: [
-      GoRoute(path: '/', builder: (_, _) => const BootstrapScreen()),
+      GoRoute(
+        path: '/',
+        builder: (_, _) => const HomeScreen(),
+        routes: [
+          GoRoute(
+            path: 'section/:id',
+            builder: (_, state) =>
+                SectionScreen(sectionId: state.pathParameters['id']!),
+            routes: [
+              GoRoute(
+                path: 'category/:category',
+                builder: (_, state) => CategoryScreen(
+                  sectionId: state.pathParameters['id']!,
+                  categoryKey: state.pathParameters['category']!,
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
       GoRoute(
         path: '/splash',
         builder: (_, _) =>
