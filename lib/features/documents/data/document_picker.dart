@@ -94,11 +94,16 @@ class DocumentPicker {
 
   Future<PickedSource?> _fromPlatformFile(PlatformFile f) async {
     final path = f.path;
-    final length = await f.length();
+    final length =
+        await f.length() ?? (path != null ? await File(path).length() : null);
     final mime = mimeFromName(f.name);
     if (mime == null) {
       await TempCleaner.deleteIfTemp(path);
       throw const ImportException('That file type is not supported.');
+    }
+    if (length == null) {
+      await TempCleaner.deleteIfTemp(path);
+      throw const ImportException('Could not determine the file size.');
     }
     if (length > maxBytes) {
       await TempCleaner.deleteIfTemp(path);
