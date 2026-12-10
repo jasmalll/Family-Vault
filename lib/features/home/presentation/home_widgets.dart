@@ -152,18 +152,24 @@ class BillsCard extends StatelessWidget {
   const BillsCard({
     super.key,
     required this.section,
-    required this.count,
+    required this.unpaidCount,
+    required this.subtitle,
     required this.onTap,
+    this.alert = false,
   });
 
   final Section section;
-  final int count;
+  final int unpaidCount;
+  final String subtitle;
+  final bool alert; // true when something is overdue
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
     final p = AppPalette.of(context);
     final t = Theme.of(context).textTheme;
+    final scheme = Theme.of(context).colorScheme;
+    final accent = alert ? scheme.error : p.primary;
     return NeuSurface(
       onTap: onTap,
       padding: const EdgeInsets.all(18),
@@ -190,13 +196,28 @@ class BillsCard extends StatelessWidget {
               children: [
                 Text(section.name, style: t.titleLarge),
                 const SizedBox(height: 2),
-                Text('Household bills, due dates & receipts',
-                    style: t.bodySmall?.copyWith(color: p.textMuted)),
+                Text(subtitle,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: t.bodySmall?.copyWith(
+                        color: alert ? scheme.error : p.textMuted)),
               ],
             ),
           ),
           const SizedBox(width: 8),
-          CountBadge(count: count),
+          if (unpaidCount > 0)
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+              decoration: BoxDecoration(
+                color: accent.withValues(alpha: 0.14),
+                borderRadius: BorderRadius.circular(20),
+              ),
+              child: Text('$unpaidCount',
+                  style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w800,
+                      color: accent)),
+            ),
           Icon(Icons.chevron_right, color: p.textMuted),
         ],
       ),

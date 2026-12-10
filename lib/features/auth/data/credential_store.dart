@@ -52,6 +52,16 @@ class CredentialStore {
     await _s.write(key: _email, value: email);
   }
 
+  Future<void> savePassword(StoredSecret secret) async {
+    await _s.write(key: _pwSalt, value: base64Encode(secret.salt));
+    await _s.write(key: _pwHash, value: base64Encode(secret.hash));
+  }
+
+  Future<void> savePin(StoredSecret secret) async {
+    await _s.write(key: _pinSalt, value: base64Encode(secret.salt));
+    await _s.write(key: _pinHash, value: base64Encode(secret.hash));
+  }
+
   Future<bool> biometricEnabled() async => (await _s.read(key: _bio)) == '1';
 
   // ---- brute-force counters, one set per scope ('pw' or 'pin') ----

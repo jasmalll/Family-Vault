@@ -9,6 +9,7 @@ import '../../../shared/models/doc_category.dart';
 import '../../../shared/section_icons.dart';
 import '../../../shared/widgets/empty_state.dart';
 import '../../../shared/widgets/neu_surface.dart';
+import '../../bills/presentation/bills_screen.dart';
 import '../../documents/application/documents_providers.dart';
 import '../../documents/presentation/document_actions.dart';
 import '../../documents/presentation/document_card.dart';
@@ -46,6 +47,8 @@ class _SectionScreenState extends ConsumerState<SectionScreen> {
               ),
       );
     }
+
+    if (section.type == SectionType.bills) return const BillsScreen();
 
     final isCustom = section.type == SectionType.custom;
     final isBills = section.type == SectionType.bills;

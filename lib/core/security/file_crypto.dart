@@ -64,6 +64,7 @@ class FileCrypto {
     required File dest,
     required SecretKey key,
     int chunkSize = defaultChunkSize,
+    List<int>? leading,
   }) async {
     final aes = AesGcm.with256bits();
     final prefix = randomBytes(8);
@@ -87,6 +88,7 @@ class FileCrypto {
     }
 
     try {
+      if (leading != null) sink.add(leading); // caller's own file header
       sink.add(header);
       await for (final data in source) {
         buffer.add(data);
@@ -136,13 +138,30 @@ class FileCrypto {
     required File src,
     required SecretKey key,
   }) async {
+    final out = BytesBuilder(copy: false);
+    await for (final chunk in decryptChunks(src: src, key: key)) {
+      out.add(chunk);
+    }
+    return out.takeBytes();
+  }
+
+  /// Streams the plaintext chunk by chunk (each chunk is authenticated before
+  /// it is yielded). [offset] skips a caller-defined header in front of the
+  /// encrypted stream. Truncation is detected when the last chunk is reached,
+  /// so callers must consume the whole stream before trusting the result.
+  static Stream<Uint8List> decryptChunks({
+    required File src,
+    required SecretKey key,
+    int offset = 0,
+  }) async* {
     final aes = AesGcm.with256bits();
     final raf = await src.open();
     try {
       final length = await raf.length();
-      if (length < _headerLength + _macLength + 1) {
+      if (length - offset < _headerLength + _macLength + 1) {
         throw const FormatException('Encrypted file is too short.');
       }
+      await raf.setPosition(offset);
       final header = await raf.read(_headerLength);
       var magicOk = header.length == _headerLength;
       for (var i = 0; magicOk && i < 4; i++) {
@@ -158,8 +177,7 @@ class FileCrypto {
       final prefix = Uint8List.fromList(header.sublist(9, 17));
       final fullBlock = chunkSize + _macLength;
 
-      final out = BytesBuilder(copy: false);
-      var pos = _headerLength;
+      var pos = offset + _headerLength;
       var counter = 0;
       while (pos < length) {
         final remaining = length - pos;
@@ -182,11 +200,10 @@ class FileCrypto {
           secretKey: key,
           aad: _aad(header, counter, last),
         );
-        out.add(plain);
+        yield plain is Uint8List ? plain : Uint8List.fromList(plain);
         pos += blockLen;
         counter++;
       }
-      return out.takeBytes();
     } finally {
       await raf.close();
     }

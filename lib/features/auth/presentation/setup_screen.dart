@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../backup/backup_actions.dart';
 import '../application/auth_controller.dart';
 
 /// One-time provisioning. The router only shows this while no account exists;
@@ -45,6 +46,43 @@ class _SetupScreenState extends ConsumerState<SetupScreen> {
     final err = await ref
         .read(authControllerProvider.notifier)
         .setup(_email.text, _pw.text, _pin.text);
+    if (!mounted) return;
+    setState(() {
+      _busy = false;
+      _error = err;
+    });
+  }
+
+  /// Fresh install on a new phone: create the account, but first restore the
+  /// backup (it needs no login, only its passphrase). Credentials are never
+  /// part of a backup, so this device always gets its own.
+  Future<void> _restoreThenCreate() async {
+    if (_pw.text != _pw2.text) {
+      setState(() => _error = 'Passwords do not match.');
+      return;
+    }
+    if (_pin.text != _pin2.text) {
+      setState(() => _error = 'PINs do not match.');
+      return;
+    }
+    final auth = ref.read(authControllerProvider.notifier);
+    final problem = auth.validateSetupInput(_email.text, _pw.text, _pin.text);
+    if (problem != null) {
+      setState(() => _error = problem);
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    final restored =
+        await runRestoreFlow(context, ref, confirmReplace: false);
+    if (!mounted) return;
+    if (!restored) {
+      setState(() => _busy = false);
+      return;
+    }
+    final err = await auth.setup(_email.text, _pw.text, _pin.text);
     if (!mounted) return;
     setState(() {
       _busy = false;
@@ -122,6 +160,12 @@ class _SetupScreenState extends ConsumerState<SetupScreen> {
                             width: 20,
                             child: CircularProgressIndicator(strokeWidth: 2))
                         : const Text('Create vault'),
+                  ),
+                  const SizedBox(height: 12),
+                  OutlinedButton.icon(
+                    onPressed: _busy ? null : _restoreThenCreate,
+                    icon: const Icon(Icons.restore),
+                    label: const Text('Create vault and restore a backup'),
                   ),
                 ],
               ),

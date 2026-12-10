@@ -18,7 +18,7 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase(super.e);
 
   @override
-  int get schemaVersion => 2;
+  int get schemaVersion => 3;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -30,6 +30,12 @@ class AppDatabase extends _$AppDatabase {
         onUpgrade: (m, from, to) async {
           // v2 (Phase 4): full-text index over document titles and tags.
           if (from < 2) await _setupFts();
+          // v3 (Phase 5): bill_meta becomes a standalone bills table. It was
+          // never written to before, so recreating it loses nothing.
+          if (from < 3) {
+            await m.deleteTable('bill_meta');
+            await m.createTable(billMeta);
+          }
         },
         beforeOpen: (details) async {
           await customStatement('PRAGMA foreign_keys = ON');
@@ -188,6 +194,95 @@ class AppDatabase extends _$AppDatabase {
     return {
       for (final d in rows) ...[d.encPath, if (d.thumbEncPath != null) d.thumbEncPath!],
     };
+  }
+
+  // ---------------- Phase 5: bills ----------------
+
+  Stream<List<Bill>> watchBills() => (select(billMeta)
+        ..orderBy([(b) => OrderingTerm.asc(b.dueDate)]))
+      .watch();
+
+  Future<Bill?> getBill(String id) =>
+      (select(billMeta)..where((b) => b.id.equals(id))).getSingleOrNull();
+
+  Future<void> insertBill(BillMetaCompanion entry) =>
+      into(billMeta).insert(entry);
+
+  Future<void> updateBill(String id, BillMetaCompanion changes) async {
+    await (update(billMeta)..where((b) => b.id.equals(id))).write(changes);
+  }
+
+  Future<void> setBillPaid(String id, bool paid) => updateBill(
+        id,
+        BillMetaCompanion(
+          isPaid: Value(paid),
+          paidAt: Value(paid ? DateTime.now() : null),
+        ),
+      );
+
+  Future<void> deleteBillRow(String id) async {
+    await (delete(billMeta)..where((b) => b.id.equals(id))).go();
+  }
+
+  /// True if an unpaid bill with the same title, due date and recurrence
+  /// already exists (prevents scheduling the same next cycle twice).
+  Future<bool> unpaidBillExists({
+    required String title,
+    required DateTime dueDate,
+    required String recurrence,
+  }) async {
+    final rows = await (select(billMeta)
+          ..where((b) =>
+              b.title.equals(title) &
+              b.dueDate.equals(dueDate) &
+              b.recurrence.equals(recurrence) &
+              b.isPaid.equals(false)))
+        .get();
+    return rows.isNotEmpty;
+  }
+
+  // ---------------- Phase 5: backup / restore / stats ----------------
+
+  /// Consistent read of everything, taken inside one transaction.
+  Future<({List<Section> sections, List<Document> documents, List<Bill> bills})>
+      exportSnapshot() => transaction(() async {
+            final s = await select(sections).get();
+            final d = await select(documents).get();
+            final b = await select(billMeta).get();
+            return (sections: s, documents: d, bills: b);
+          });
+
+  /// Replaces ALL data atomically (used by restore). Rolls back on any error.
+  Future<void> replaceAllData({
+    required List<SectionsCompanion> sectionRows,
+    required List<DocumentsCompanion> documentRows,
+    required List<BillMetaCompanion> billRows,
+  }) =>
+      transaction(() async {
+        await delete(billMeta).go();
+        await delete(documents).go();
+        await delete(sections).go();
+        await batch((b) {
+          b.insertAll(sections, sectionRows);
+          b.insertAll(documents, documentRows);
+          b.insertAll(billMeta, billRows);
+        });
+      });
+
+  Future<({int documents, int plainBytes, int bills})> storageCounts() async {
+    final docCount = documents.id.count();
+    final total = documents.sizeBytes.sum();
+    final docRow = await (selectOnly(documents)
+          ..addColumns([docCount, total]))
+        .getSingle();
+    final billCount = billMeta.id.count();
+    final billRow =
+        await (selectOnly(billMeta)..addColumns([billCount])).getSingle();
+    return (
+      documents: docRow.read(docCount) ?? 0,
+      plainBytes: docRow.read(total) ?? 0,
+      bills: billRow.read(billCount) ?? 0,
+    );
   }
 
   // ---------------- Phase 4: full-text search (FTS5) ----------------

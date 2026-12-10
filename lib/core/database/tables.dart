@@ -31,14 +31,24 @@ class Documents extends Table {
   Set<Column> get primaryKey => {id};
 }
 
+/// One household bill. Amounts are stored in paise (integer) to avoid
+/// floating-point rounding. An optional receipt is a regular encrypted
+/// document (section "bills") referenced by [receiptDocumentId].
+@DataClassName('Bill')
 class BillMeta extends Table {
-  TextColumn get documentId =>
-      text().references(Documents, #id, onDelete: KeyAction.cascade)();
-  RealColumn get amount => real().nullable()();
-  DateTimeColumn get dueDate => dateTime().nullable()();
+  TextColumn get id => text()();
+  TextColumn get title => text()();
+  IntColumn get amountPaise => integer()();
+  DateTimeColumn get dueDate => dateTime()();
   BoolColumn get isPaid => boolean().withDefault(const Constant(false))();
+  DateTimeColumn get paidAt => dateTime().nullable()();
   TextColumn get recurrence => text().withDefault(const Constant('none'))();
+  TextColumn get tags => text().withDefault(const Constant(''))();
+  TextColumn get receiptDocumentId => text()
+      .nullable()
+      .references(Documents, #id, onDelete: KeyAction.setNull)();
+  DateTimeColumn get createdAt => dateTime().withDefault(currentDateAndTime)();
 
   @override
-  Set<Column> get primaryKey => {documentId};
+  Set<Column> get primaryKey => {id};
 }

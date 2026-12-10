@@ -1,9 +1,11 @@
+import 'dart:async';
 import 'dart:math';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/database/database_provider.dart';
 import '../../../core/security/password_hasher.dart';
+import '../../../core/storage/temp_cleaner.dart';
 import '../data/biometric_service.dart';
 import '../data/credential_store.dart';
 
@@ -33,18 +35,27 @@ class AuthController extends Notifier<AuthStage> {
         : AuthStage.needsSetup;
   }
 
-  // ---------- one-time provisioning (NOT a public sign-up) ----------
-  /// Works only while no account exists. After success it can never run again.
-  Future<String?> setup(String email, String password, String pin) async {
-    if (state != AuthStage.needsSetup || await _store.hasAccount()) {
-      return 'Setup is not available.';
-    }
+  /// Same checks setup() applies; lets the Setup screen validate before it
+  /// restores a backup. Returns an error message, or null if valid.
+  String? validateSetupInput(String email, String password, String pin) {
     final e = email.trim().toLowerCase();
     if (!RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(e)) {
       return 'Enter a valid email.';
     }
     if (password.length < 10) return 'Password must be at least 10 characters.';
     if (!RegExp(r'^\d{6}$').hasMatch(pin)) return 'PIN must be exactly 6 digits.';
+    return null;
+  }
+
+  // ---------- one-time provisioning (NOT a public sign-up) ----------
+  /// Works only while no account exists. After success it can never run again.
+  Future<String?> setup(String email, String password, String pin) async {
+    if (state != AuthStage.needsSetup || await _store.hasAccount()) {
+      return 'Setup is not available.';
+    }
+    final problem = validateSetupInput(email, password, pin);
+    if (problem != null) return problem;
+    final e = email.trim().toLowerCase();
 
     final pwSalt = PasswordHasher.newSalt();
     final pinSalt = PasswordHasher.newSalt();
@@ -118,6 +129,45 @@ class AuthController extends Notifier<AuthStage> {
     return 'Wrong PIN.';
   }
 
+  // ---------- change credentials (needs the CURRENT password) ----------
+  Future<String?> _verifyCurrentPassword(String current) async {
+    final wait = await _lockoutRemaining('pw'); // same brute-force limits
+    if (wait != null) return _tooMany(wait);
+    final pw = await _store.readPassword();
+    if (pw == null) return 'Account not found.';
+    final h = await PasswordHasher.hash(current, pw.salt);
+    if (!PasswordHasher.constantTimeEquals(h, pw.hash)) {
+      await _recordFailure('pw');
+      return 'Current password is incorrect.';
+    }
+    await _store.clearFailures('pw');
+    return null;
+  }
+
+  Future<String?> changePassword(String current, String next) async {
+    if (state != AuthStage.unlocked) return 'Not available.';
+    final err = await _verifyCurrentPassword(current);
+    if (err != null) return err;
+    if (next.length < 10) return 'New password must be at least 10 characters.';
+    if (next == current) return 'Choose a password different from the current one.';
+    final salt = PasswordHasher.newSalt();
+    await _store.savePassword(
+        StoredSecret(salt, await PasswordHasher.hash(next, salt)));
+    return null;
+  }
+
+  Future<String?> changePin(String currentPassword, String newPin) async {
+    if (state != AuthStage.unlocked) return 'Not available.';
+    final err = await _verifyCurrentPassword(currentPassword);
+    if (err != null) return err;
+    if (!RegExp(r'^\d{6}$').hasMatch(newPin)) return 'PIN must be exactly 6 digits.';
+    final salt = PasswordHasher.newSalt();
+    await _store.savePin(
+        StoredSecret(salt, await PasswordHasher.hash(newPin, salt)));
+    await _store.clearFailures('pin');
+    return null;
+  }
+
   // ---------- locking ----------
   /// Auto-lock / manual lock: back to the second factor only.
   void lock() {
@@ -136,6 +186,8 @@ class AuthController extends Notifier<AuthStage> {
   void _leaveUnlocked(AuthStage next) {
     state = next;
     ref.invalidate(databaseProvider);
+    // No decrypted cache leftovers may survive a lock.
+    unawaited(TempCleaner.sweepAll());
   }
 
   // ---------- brute-force protection ----------

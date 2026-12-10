@@ -96,21 +96,19 @@ Future<ImportSource?> _chooseSource(BuildContext context) {
   );
 }
 
-/// Pick -> encrypt (plaintext copy deleted) -> ask for details -> save.
-Future<void> startAddDocument(
+/// Choose source -> pick (auto-lock paused only meanwhile) -> encrypt.
+/// The plaintext temp copy is already deleted when this returns. Returns null
+/// if the user cancelled or something failed (a message was shown).
+Future<StagedDocument?> pickAndStageDocument(
   BuildContext context,
-  WidgetRef ref, {
-  required String sectionId,
-  DocCategory? presetCategory,
-}) async {
+  WidgetRef ref,
+) async {
   final source = await _chooseSource(context);
-  if (source == null || !context.mounted) return;
+  if (source == null || !context.mounted) return null;
 
   final started = DateTime.now().subtract(const Duration(seconds: 2));
   final service = ref.read(documentServiceProvider);
 
-  // Auto-lock is paused ONLY while the external picker/camera is in front,
-  // and restored (finally) the moment control returns.
   PickedSource? picked;
   try {
     picked = await withAutoLockSuspended(
@@ -118,20 +116,20 @@ Future<void> startAddDocument(
   } on ImportException catch (e) {
     _snack(context, e.message);
     await TempCleaner.sweepSince(started);
-    return;
+    return null;
   } catch (_) {
     _snack(context, 'Could not open the picker.');
     await TempCleaner.sweepSince(started);
-    return;
+    return null;
   }
   if (picked == null) {
     await TempCleaner.sweepSince(started);
-    return;
+    return null;
   }
   if (!context.mounted) {
     await picked.cleanup();
     await TempCleaner.sweepSince(started);
-    return;
+    return null;
   }
 
   final StagedDocument staged;
@@ -143,9 +141,22 @@ Future<void> startAddDocument(
     _snack(context,
         e is ImportException ? e.message : 'Could not encrypt that file.');
     await TempCleaner.sweepSince(started);
-    return;
+    return null;
   }
   await TempCleaner.sweepSince(started);
+  return staged;
+}
+
+/// Pick -> encrypt (plaintext copy deleted) -> ask for details -> save.
+Future<void> startAddDocument(
+  BuildContext context,
+  WidgetRef ref, {
+  required String sectionId,
+  DocCategory? presetCategory,
+}) async {
+  final service = ref.read(documentServiceProvider);
+  final staged = await pickAndStageDocument(context, ref);
+  if (staged == null) return;
   if (!context.mounted) {
     await service.discard(staged);
     return;

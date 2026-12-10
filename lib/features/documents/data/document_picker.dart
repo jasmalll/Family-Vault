@@ -92,10 +92,22 @@ class DocumentPicker {
     );
   }
 
+  /// file_picker 13 reports the length as nullable; fall back to the file on
+  /// disk, then to counting the bytes of the stream.
+  Future<int> _lengthOf(PlatformFile f, String? path) async {
+    final reported = await f.length();
+    if (reported != null) return reported;
+    if (path != null) return File(path).length();
+    var n = 0;
+    await for (final c in f.readAsByteStream()) {
+      n += c.length;
+    }
+    return n;
+  }
+
   Future<PickedSource?> _fromPlatformFile(PlatformFile f) async {
     final path = f.path;
-    final length =
-        await f.length() ?? (path != null ? await File(path).length() : null);
+    final length = await _lengthOf(f, path);
     final mime = mimeFromName(f.name);
     if (mime == null) {
       await TempCleaner.deleteIfTemp(path);

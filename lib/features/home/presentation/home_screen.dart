@@ -11,6 +11,8 @@ import '../../../shared/widgets/empty_state.dart';
 import '../../../shared/widgets/neu_surface.dart';
 import '../../../shared/widgets/theme_menu_button.dart';
 import '../../auth/application/auth_controller.dart';
+import '../../bills/application/bills_providers.dart';
+import '../../bills/domain/bill_logic.dart';
 import '../../documents/application/document_service.dart';
 import '../../sections/presentation/section_dialogs.dart';
 import '../application/home_providers.dart';
@@ -70,11 +72,18 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
           children: [
             Icon(Icons.shield_outlined),
             SizedBox(width: 10),
-            Text('Family Vault'),
+            Flexible(
+              child: Text('Family Vault', overflow: TextOverflow.ellipsis),
+            ),
           ],
         ),
         actions: [
           const ThemeMenuButton(),
+          IconButton(
+            tooltip: 'Settings & security',
+            icon: const Icon(Icons.settings_outlined),
+            onPressed: () => context.push('/settings'),
+          ),
           IconButton(
             tooltip: 'Lock vault',
             icon: const Icon(Icons.lock_outline),
@@ -123,6 +132,17 @@ class _Dashboard extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final sectionsAsync = ref.watch(sectionsProvider);
     final counts = ref.watch(documentCountsProvider).value ?? const {};
+    final bills = ref.watch(billsProvider).value ?? const [];
+    final billSummary = summarizeBills(
+      bills.map((b) =>
+          (amountPaise: b.amountPaise, dueDate: b.dueDate, isPaid: b.isPaid)),
+      DateTime.now(),
+    );
+    final billsSubtitle = billSummary.overdueCount > 0
+        ? '${billSummary.overdueCount} overdue · ${formatRupees(billSummary.unpaidPaise)} unpaid'
+        : billSummary.unpaidCount > 0
+            ? '${formatRupees(billSummary.unpaidPaise)} unpaid'
+            : 'Household bills, due dates & receipts';
 
     return sectionsAsync.when(
       loading: () => const Center(child: CircularProgressIndicator()),
@@ -133,7 +153,8 @@ class _Dashboard extends ConsumerWidget {
       ),
       data: (all) {
         final members = all.where((s) => s.type == SectionType.member).toList();
-        final bills = all.where((s) => s.type == SectionType.bills).toList();
+        final billSections =
+            all.where((s) => s.type == SectionType.bills).toList();
         final custom = all.where((s) => s.type == SectionType.custom).toList();
 
         void open(Section s) => context.push('/section/${s.id}');
@@ -158,11 +179,13 @@ class _Dashboard extends ConsumerWidget {
             ),
             const SizedBox(height: 14),
             const SectionHeading('Household'),
-            for (final s in bills)
+            for (final s in billSections)
               BillsCard(
                 section: s,
-                count: counts[s.id] ?? 0,
-                onTap: () => open(s),
+                unpaidCount: billSummary.unpaidCount,
+                subtitle: billsSubtitle,
+                alert: billSummary.overdueCount > 0,
+                onTap: () => context.push('/bills'),
               ),
             const SizedBox(height: 14),
             SectionHeading(

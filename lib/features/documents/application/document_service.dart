@@ -193,6 +193,11 @@ class DocumentService {
     }
   }
 
+  Future<String?> receiptTitle(String id) async {
+    final db = await _db();
+    return (await db.getDocument(id))?.title;
+  }
+
   // ---------------------------------------------------------------- decrypt
 
   /// Whole document, decrypted in memory only.
