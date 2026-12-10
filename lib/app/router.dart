@@ -6,8 +6,8 @@ import '../features/auth/application/auth_controller.dart';
 import '../features/auth/presentation/lock_screen.dart';
 import '../features/auth/presentation/login_screen.dart';
 import '../features/auth/presentation/setup_screen.dart';
+import '../features/documents/presentation/document_viewer_screen.dart';
 import '../features/home/presentation/home_screen.dart';
-import '../features/sections/presentation/category_screen.dart';
 import '../features/sections/presentation/section_screen.dart';
 
 const _authRoutes = ['/splash', '/setup', '/login', '/lock'];
@@ -56,15 +56,11 @@ final routerProvider = Provider<GoRouter>((ref) {
             path: 'section/:id',
             builder: (_, state) =>
                 SectionScreen(sectionId: state.pathParameters['id']!),
-            routes: [
-              GoRoute(
-                path: 'category/:category',
-                builder: (_, state) => CategoryScreen(
-                  sectionId: state.pathParameters['id']!,
-                  categoryKey: state.pathParameters['category']!,
-                ),
-              ),
-            ],
+          ),
+          GoRoute(
+            path: 'doc/:id',
+            builder: (_, state) =>
+                DocumentViewerScreen(documentId: state.pathParameters['id']!),
           ),
         ],
       ),

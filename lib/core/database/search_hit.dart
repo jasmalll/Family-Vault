@@ -11,6 +11,7 @@ class SearchHit {
     required this.sectionType,
     required this.title,
     this.category,
+    this.documentId,
   });
 
   final SearchHitKind kind;
@@ -20,4 +21,7 @@ class SearchHit {
   final String sectionType;
   final String title;
   final String? category;
+
+  /// Set for document hits; opens the viewer directly.
+  final String? documentId;
 }

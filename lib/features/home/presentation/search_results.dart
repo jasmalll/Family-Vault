@@ -71,7 +71,10 @@ class SearchResultsView extends ConsumerWidget {
                           '${h.sectionName} · ${DocCategory.fromKey(h.category ?? '').label}',
                       color: p.textMuted,
                       onTap: () => context.push(
-                          '/section/${h.sectionId}/category/${h.category}'),
+                        h.documentId != null
+                            ? '/doc/${h.documentId}'
+                            : '/section/${h.sectionId}',
+                      ),
                     ),
                 ],
               ],

@@ -11,6 +11,7 @@ import '../../../shared/widgets/empty_state.dart';
 import '../../../shared/widgets/neu_surface.dart';
 import '../../../shared/widgets/theme_menu_button.dart';
 import '../../auth/application/auth_controller.dart';
+import '../../documents/application/document_service.dart';
 import '../../sections/presentation/section_dialogs.dart';
 import '../application/home_providers.dart';
 import '../sections_provider.dart';
@@ -28,6 +29,14 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   final _controller = TextEditingController();
   Timer? _debounce;
   String _query = '';
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback(
+      (_) => ref.read(documentServiceProvider).sweepOrphans(),
+    );
+  }
 
   @override
   void dispose() {

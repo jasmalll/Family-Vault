@@ -9,21 +9,30 @@ import '../../../shared/models/doc_category.dart';
 import '../../../shared/section_icons.dart';
 import '../../../shared/widgets/empty_state.dart';
 import '../../../shared/widgets/neu_surface.dart';
-import '../../home/application/home_providers.dart';
+import '../../documents/application/documents_providers.dart';
+import '../../documents/presentation/document_actions.dart';
+import '../../documents/presentation/document_card.dart';
 import '../../home/presentation/home_widgets.dart';
 import '../../home/sections_provider.dart';
 import 'section_dialogs.dart';
 
-/// Phase 3 shell: shows the categories and an empty state.
-/// Phase 4 plugs document import / lists / viewer into this screen.
-class SectionScreen extends ConsumerWidget {
+/// Documents of one member / custom section with category filters.
+class SectionScreen extends ConsumerStatefulWidget {
   const SectionScreen({super.key, required this.sectionId});
   final String sectionId;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<SectionScreen> createState() => _SectionScreenState();
+}
+
+class _SectionScreenState extends ConsumerState<SectionScreen> {
+  DocCategory? _filter; // null = All
+
+  @override
+  Widget build(BuildContext context) {
     final async = ref.watch(sectionsProvider);
-    final section = async.value?.where((s) => s.id == sectionId).firstOrNull;
+    final section =
+        async.value?.where((s) => s.id == widget.sectionId).firstOrNull;
 
     if (section == null) {
       return Scaffold(
@@ -39,6 +48,7 @@ class SectionScreen extends ConsumerWidget {
     }
 
     final isCustom = section.type == SectionType.custom;
+    final isBills = section.type == SectionType.bills;
     return Scaffold(
       appBar: AppBar(
         scrolledUnderElevation: 0,
@@ -52,33 +62,41 @@ class SectionScreen extends ConsumerWidget {
                 if (v == 'edit') {
                   await showEditSectionDialog(context, ref, section);
                 } else if (v == 'delete') {
-                  final deleted = await confirmDeleteSection(context, ref, section);
+                  final deleted =
+                      await confirmDeleteSection(context, ref, section);
                   if (deleted && context.mounted && context.canPop()) {
                     context.pop();
                   }
                 }
               },
               itemBuilder: (_) => const [
-                PopupMenuItem(value: 'edit', child: Text('Rename / change icon')),
+                PopupMenuItem(
+                    value: 'edit', child: Text('Rename / change icon')),
                 PopupMenuItem(value: 'delete', child: Text('Delete')),
               ],
             ),
         ],
       ),
-      body: section.type == SectionType.bills
+      body: isBills
           ? const EmptyState(
               icon: Icons.receipt_long_outlined,
               title: 'Bills',
               message: 'Add bills with amounts, due dates and paid status. '
                   'The bills tracker arrives in a later phase.',
             )
-          : _CategoryBody(section: section),
-      floatingActionButton: section.type == SectionType.bills
+          : _DocumentsBody(
+              section: section,
+              filter: _filter,
+              onFilter: (c) => setState(() => _filter = c),
+            ),
+      floatingActionButton: isBills
           ? null
           : FloatingActionButton.extended(
-              onPressed: () => ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(
-                    content: Text('Document import arrives in Phase 4.')),
+              onPressed: () => startAddDocument(
+                context,
+                ref,
+                sectionId: section.id,
+                presetCategory: _filter,
               ),
               icon: const Icon(Icons.add),
               label: const Text('Add document'),
@@ -87,15 +105,29 @@ class SectionScreen extends ConsumerWidget {
   }
 }
 
-class _CategoryBody extends ConsumerWidget {
-  const _CategoryBody({required this.section});
+class _DocumentsBody extends ConsumerWidget {
+  const _DocumentsBody({
+    required this.section,
+    required this.filter,
+    required this.onFilter,
+  });
+
   final Section section;
+  final DocCategory? filter;
+  final ValueChanged<DocCategory?> onFilter;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final p = AppPalette.of(context);
-    final counts = ref.watch(categoryCountsProvider(section.id)).value ?? const {};
-    final total = counts.values.fold<int>(0, (a, b) => a + b);
+    final docsAsync = ref.watch(sectionDocumentsProvider(section.id));
+    final all = docsAsync.value ?? const <Document>[];
+
+    final counts = <String, int>{};
+    for (final d in all) {
+      counts[d.category] = (counts[d.category] ?? 0) + 1;
+    }
+    final shown =
+        filter == null ? all : all.where((d) => d.category == filter!.key).toList();
 
     return ListView(
       padding: const EdgeInsets.fromLTRB(20, 8, 20, 110),
@@ -103,8 +135,7 @@ class _CategoryBody extends ConsumerWidget {
         NeuSurface(
           child: Row(
             children: [
-              NeuCircle(
-                  icon: sectionIcon(section.id, section.icon), size: 60),
+              NeuCircle(icon: sectionIcon(section.id, section.icon), size: 60),
               const SizedBox(width: 16),
               Expanded(
                 child: Column(
@@ -114,7 +145,7 @@ class _CategoryBody extends ConsumerWidget {
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: Theme.of(context).textTheme.titleLarge),
-                    Text(docCountLabel(total),
+                    Text(docCountLabel(all.length),
                         style: Theme.of(context)
                             .textTheme
                             .bodyMedium
@@ -125,54 +156,52 @@ class _CategoryBody extends ConsumerWidget {
             ],
           ),
         ),
-        const SizedBox(height: 10),
-        const SectionHeading('Categories'),
-        GridView(
-          shrinkWrap: true,
-          clipBehavior: Clip.none,
-          physics: const NeverScrollableScrollPhysics(),
-          gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-            crossAxisCount: 2,
-            mainAxisSpacing: 18,
-            crossAxisSpacing: 18,
-            mainAxisExtent: 124,
-          ),
-          children: [
-            for (final c in DocCategory.values)
-              NeuSurface(
-                onTap: () =>
-                    context.push('/section/${section.id}/category/${c.key}'),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Icon(c.icon, color: p.primary, size: 28),
-                    const Spacer(),
-                    Text(c.label,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: Theme.of(context).textTheme.titleSmall),
-                    Text(docCountLabel(counts[c.key] ?? 0),
-                        style: Theme.of(context)
-                            .textTheme
-                            .bodySmall
-                            ?.copyWith(color: p.textMuted)),
-                  ],
-                ),
+        const SizedBox(height: 18),
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: Row(
+            children: [
+              ChoiceChip(
+                label: Text('All (${all.length})'),
+                selected: filter == null,
+                onSelected: (_) => onFilter(null),
               ),
-          ],
-        ),
-        if (total == 0) ...[
-          const SizedBox(height: 28),
-          const SizedBox(
-            height: 240,
-            child: EmptyState(
-              icon: Icons.upload_file_outlined,
-              title: 'No documents yet',
-              message: 'Documents you import will be encrypted and filed '
-                  'here by category.',
-            ),
+              for (final c in DocCategory.values) ...[
+                const SizedBox(width: 8),
+                ChoiceChip(
+                  avatar: Icon(c.icon, size: 18),
+                  label: Text('${c.label} (${counts[c.key] ?? 0})'),
+                  selected: filter == c,
+                  onSelected: (_) => onFilter(filter == c ? null : c),
+                ),
+              ],
+            ],
           ),
-        ],
+        ),
+        const SizedBox(height: 20),
+        if (docsAsync.isLoading && all.isEmpty)
+          const Padding(
+            padding: EdgeInsets.all(48),
+            child: Center(child: CircularProgressIndicator()),
+          )
+        else if (shown.isEmpty)
+          SizedBox(
+            height: 280,
+            child: EmptyState(
+              icon: filter?.icon ?? Icons.upload_file_outlined,
+              title: filter == null
+                  ? 'No documents yet'
+                  : 'No ${filter!.label} documents',
+              message: 'Tap "Add document" to take a photo, pick an image '
+                  'or import a PDF. Everything is encrypted on this device.',
+            ),
+          )
+        else
+          for (final d in shown)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 16),
+              child: DocumentCard(doc: d),
+            ),
       ],
     );
   }

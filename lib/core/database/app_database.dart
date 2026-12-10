@@ -18,13 +18,18 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase(super.e);
 
   @override
-  int get schemaVersion => 1;
+  int get schemaVersion => 2;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
         onCreate: (m) async {
           await m.createAll();
           await _seed();
+          await _setupFts();
+        },
+        onUpgrade: (m, from, to) async {
+          // v2 (Phase 4): full-text index over document titles and tags.
+          if (from < 2) await _setupFts();
         },
         beforeOpen: (details) async {
           await customStatement('PRAGMA foreign_keys = ON');
@@ -133,9 +138,126 @@ class AppDatabase extends _$AppDatabase {
     return SectionDeleteResult.deleted;
   }
 
-  // ---------------- Phase 3: global search ----------------
-  // Matches section names, document titles and tags. SQLite LIKE is
-  // case-insensitive for ASCII. The pattern is a bound parameter (no injection).
+  // ---------------- Phase 4: documents ----------------
+
+  Future<void> insertDocument(DocumentsCompanion entry) =>
+      into(documents).insert(entry);
+
+  Stream<List<Document>> watchSectionDocuments(String sectionId) =>
+      (select(documents)
+            ..where((d) => d.sectionId.equals(sectionId))
+            ..orderBy([(d) => OrderingTerm.desc(d.createdAt)]))
+          .watch();
+
+  Stream<Document?> watchDocument(String id) =>
+      (select(documents)..where((d) => d.id.equals(id))).watchSingleOrNull();
+
+  Future<Document?> getDocument(String id) =>
+      (select(documents)..where((d) => d.id.equals(id))).getSingleOrNull();
+
+  Future<void> updateDocumentMeta(
+    String id, {
+    required String title,
+    required String category,
+    required String tags,
+    required DateTime? expiry,
+    required String sectionId,
+  }) async {
+    await (update(documents)..where((d) => d.id.equals(id))).write(
+      DocumentsCompanion(
+        title: Value(title),
+        category: Value(category),
+        tags: Value(tags),
+        expiryDate: Value(expiry),
+        sectionId: Value(sectionId),
+      ),
+    );
+  }
+
+  /// Deletes the row and returns it (so the caller can remove its files).
+  Future<Document?> deleteDocumentRow(String id) async {
+    final row = await getDocument(id);
+    if (row == null) return null;
+    await (delete(documents)..where((d) => d.id.equals(id))).go();
+    return row;
+  }
+
+  /// Every encrypted-file path the database still references.
+  Future<Set<String>> referencedFilePaths() async {
+    final rows = await select(documents).get();
+    return {
+      for (final d in rows) ...[d.encPath, if (d.thumbEncPath != null) d.thumbEncPath!],
+    };
+  }
+
+  // ---------------- Phase 4: full-text search (FTS5) ----------------
+  // Kept in sync by triggers. If FTS5 is not compiled into the SQLite build,
+  // setup is skipped and search silently uses LIKE only.
+
+  bool? _ftsAvailable;
+
+  Future<void> _setupFts() async {
+    try {
+      await customStatement(
+          "CREATE VIRTUAL TABLE IF NOT EXISTS documents_fts USING fts5("
+          "title, tags, content='documents', content_rowid='rowid', "
+          "tokenize='unicode61 remove_diacritics 2')");
+      await customStatement(
+          'CREATE TRIGGER IF NOT EXISTS documents_fts_ai AFTER INSERT ON documents '
+          'BEGIN INSERT INTO documents_fts(rowid, title, tags) '
+          'VALUES (new.rowid, new.title, new.tags); END');
+      await customStatement(
+          'CREATE TRIGGER IF NOT EXISTS documents_fts_ad AFTER DELETE ON documents '
+          'BEGIN INSERT INTO documents_fts(documents_fts, rowid, title, tags) '
+          "VALUES ('delete', old.rowid, old.title, old.tags); END");
+      await customStatement(
+          'CREATE TRIGGER IF NOT EXISTS documents_fts_au AFTER UPDATE OF title, tags ON documents '
+          'BEGIN INSERT INTO documents_fts(documents_fts, rowid, title, tags) '
+          "VALUES ('delete', old.rowid, old.title, old.tags); "
+          'INSERT INTO documents_fts(rowid, title, tags) '
+          'VALUES (new.rowid, new.title, new.tags); END');
+      await customStatement(
+          "INSERT INTO documents_fts(documents_fts) VALUES ('rebuild')");
+    } catch (_) {
+      // FTS5 unavailable: no triggers were created, LIKE search still works.
+    }
+  }
+
+  Future<bool> _hasFts() async {
+    return _ftsAvailable ??= (await customSelect(
+      "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'documents_fts'",
+    ).get())
+        .isNotEmpty;
+  }
+
+  /// Document ids matching the query by prefix, best match first.
+  Future<List<String>> _ftsDocumentIds(String raw) async {
+    if (!await _hasFts()) return const [];
+    final tokens = raw
+        .split(RegExp(r'\s+'))
+        .map((t) => t.replaceAll(RegExp(r'[^\p{L}\p{N}]', unicode: true), ''))
+        .where((t) => t.isNotEmpty)
+        .toList();
+    if (tokens.isEmpty) return const [];
+    final match = tokens.map((t) => '"$t"*').join(' ');
+    try {
+      final rows = await customSelect(
+        'SELECT d.id AS id FROM documents_fts f '
+        'JOIN documents d ON d.rowid = f.rowid '
+        'WHERE documents_fts MATCH ? ORDER BY f.rank LIMIT 50',
+        variables: [Variable.withString(match)],
+        readsFrom: {documents},
+      ).get();
+      return [for (final r in rows) r.read<String>('id')];
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  // ---------------- global search ----------------
+  // Sections: name LIKE. Documents: FTS5 prefix matches first, then any
+  // title/tag substring matches (LIKE). The pattern is always a bound
+  // parameter, so user input cannot inject SQL.
 
   Future<List<SearchHit>> search(String raw) async {
     final q = raw.trim();
@@ -147,13 +269,20 @@ class AppDatabase extends _$AppDatabase {
           ..orderBy([(s) => OrderingTerm.asc(s.sortOrder)]))
         .get();
 
+    final ftsIds = await _ftsDocumentIds(q);
     final docQuery = select(documents).join([
       innerJoin(sections, sections.id.equalsExp(documents.sectionId)),
     ])
-      ..where(documents.title.like(pattern) | documents.tags.like(pattern))
+      ..where(documents.title.like(pattern) |
+          documents.tags.like(pattern) |
+          documents.id.isIn(ftsIds))
       ..orderBy([OrderingTerm.desc(documents.createdAt)])
       ..limit(50);
-    final docRows = await docQuery.get();
+    final docRows = [...await docQuery.get()];
+
+    final rank = {for (var i = 0; i < ftsIds.length; i++) ftsIds[i]: i};
+    int rankOf(TypedResult r) => rank[r.readTable(documents).id] ?? (1 << 20);
+    docRows.sort((a, b) => rankOf(a).compareTo(rankOf(b)));
 
     return [
       for (final s in sectionRows)
@@ -174,10 +303,10 @@ class AppDatabase extends _$AppDatabase {
           sectionType: r.readTable(sections).type,
           title: r.readTable(documents).title,
           category: r.readTable(documents).category,
+          documentId: r.readTable(documents).id,
         ),
     ];
   }
-
 }
 
 /// Opens (or creates) the encrypted database in app-private storage.

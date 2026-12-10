@@ -12,6 +12,36 @@ class AutoLockConfig {
 
   /// Lock after this long without touching the screen.
   static const idle = Duration(minutes: 3);
+
+  /// Safety net: a suspension (picker/camera) can never last longer than this.
+  static const maxSuspension = Duration(minutes: 10);
+}
+
+/// Lets a feature pause auto-lock while it hands control to another activity
+/// (file picker, camera). Counted, so overlapping uses are safe.
+class AutoLockSuspender extends Notifier<int> {
+  @override
+  int build() => 0;
+
+  void acquire() => state = state + 1;
+  void release() => state = state > 0 ? state - 1 : 0;
+}
+
+final autoLockSuspenderProvider =
+    NotifierProvider<AutoLockSuspender, int>(AutoLockSuspender.new);
+
+/// Runs [body] with background auto-lock suspended, and ALWAYS restores it.
+Future<T> withAutoLockSuspended<T>(
+  WidgetRef ref,
+  Future<T> Function() body,
+) async {
+  final suspender = ref.read(autoLockSuspenderProvider.notifier);
+  suspender.acquire();
+  try {
+    return await body();
+  } finally {
+    suspender.release();
+  }
 }
 
 /// Wrap the whole app. Locks on background timeout and on inactivity.
@@ -27,6 +57,7 @@ class _AutoLockScopeState extends ConsumerState<AutoLockScope>
     with WidgetsBindingObserver {
   DateTime? _leftAt;
   Timer? _idle;
+  Timer? _suspensionLimit;
 
   @override
   void initState() {
@@ -38,15 +69,18 @@ class _AutoLockScopeState extends ConsumerState<AutoLockScope>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _idle?.cancel();
+    _suspensionLimit?.cancel();
     super.dispose();
   }
 
   bool get _unlocked =>
       ref.read(authControllerProvider) == AuthStage.unlocked;
 
+  bool get _suspended => ref.read(autoLockSuspenderProvider) > 0;
+
   void _resetIdle() {
     _idle?.cancel();
-    if (!_unlocked) return;
+    if (!_unlocked || _suspended) return;
     _idle = Timer(AutoLockConfig.idle,
         () => ref.read(authControllerProvider.notifier).lock());
   }
@@ -54,6 +88,11 @@ class _AutoLockScopeState extends ConsumerState<AutoLockScope>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (!_unlocked) return;
+    if (_suspended) {
+      // Picker/camera is open: do not start the background timer.
+      _leftAt = null;
+      return;
+    }
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.hidden) {
       _leftAt ??= DateTime.now();
@@ -71,6 +110,20 @@ class _AutoLockScopeState extends ConsumerState<AutoLockScope>
 
   @override
   Widget build(BuildContext context) {
+    ref.listen<int>(autoLockSuspenderProvider, (_, count) {
+      _suspensionLimit?.cancel();
+      if (count > 0) {
+        _idle?.cancel();
+        _leftAt = null;
+        _suspensionLimit = Timer(AutoLockConfig.maxSuspension, () {
+          // Never stay unlocked forever behind a stuck picker.
+          ref.read(authControllerProvider.notifier).lock();
+        });
+      } else {
+        _leftAt = null;
+        _resetIdle();
+      }
+    });
     ref.listen(authControllerProvider, (_, next) {
       if (next == AuthStage.unlocked) {
         _resetIdle();
