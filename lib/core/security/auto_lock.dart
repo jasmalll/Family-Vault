@@ -17,6 +17,19 @@ class AutoLockConfig {
   static const maxSuspension = Duration(minutes: 10);
 }
 
+/// Decides, on return to the foreground, whether the background time was long
+/// enough to lock. Uses the wall clock AND a monotonic stopwatch, and fails
+/// closed: a wall clock that moved backwards (negative elapsed time) locks
+/// instead of silently extending the unlocked window.
+bool shouldLockAfterBackground({
+  required Duration wallElapsed,
+  required Duration monotonicElapsed,
+  Duration threshold = AutoLockConfig.background,
+}) {
+  if (wallElapsed.isNegative) return true;
+  return wallElapsed >= threshold || monotonicElapsed >= threshold;
+}
+
 /// Lets a feature pause auto-lock while it hands control to another activity
 /// (file picker, camera). Counted, so overlapping uses are safe.
 class AutoLockSuspender extends Notifier<int> {
@@ -56,6 +69,7 @@ class AutoLockScope extends ConsumerStatefulWidget {
 class _AutoLockScopeState extends ConsumerState<AutoLockScope>
     with WidgetsBindingObserver {
   DateTime? _leftAt;
+  Stopwatch? _leftWatch;
   Timer? _idle;
   Timer? _suspensionLimit;
 
@@ -91,16 +105,23 @@ class _AutoLockScopeState extends ConsumerState<AutoLockScope>
     if (_suspended) {
       // Picker/camera is open: do not start the background timer.
       _leftAt = null;
+      _leftWatch = null;
       return;
     }
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.hidden) {
       _leftAt ??= DateTime.now();
+      _leftWatch ??= Stopwatch()..start();
     } else if (state == AppLifecycleState.resumed) {
       final left = _leftAt;
+      final watch = _leftWatch;
       _leftAt = null;
+      _leftWatch = null;
       if (left != null &&
-          DateTime.now().difference(left) >= AutoLockConfig.background) {
+          shouldLockAfterBackground(
+            wallElapsed: DateTime.now().difference(left),
+            monotonicElapsed: watch?.elapsed ?? Duration.zero,
+          )) {
         ref.read(authControllerProvider.notifier).lock();
       } else {
         _resetIdle();
@@ -115,12 +136,14 @@ class _AutoLockScopeState extends ConsumerState<AutoLockScope>
       if (count > 0) {
         _idle?.cancel();
         _leftAt = null;
+        _leftWatch = null;
         _suspensionLimit = Timer(AutoLockConfig.maxSuspension, () {
           // Never stay unlocked forever behind a stuck picker.
           ref.read(authControllerProvider.notifier).lock();
         });
       } else {
         _leftAt = null;
+        _leftWatch = null;
         _resetIdle();
       }
     });

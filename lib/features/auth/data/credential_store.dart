@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -24,13 +25,32 @@ class CredentialStore {
   static const _pinHash = 'auth.pin_hash';
   static const _bio = 'auth.biometric_enabled';
 
+  // Phase 6.1.3: when a PIN/password is CHANGED, salt and hash are written as
+  // ONE value (so a crash can never leave a new salt next to an old hash).
+  // Reads prefer these keys and fall back to the legacy two-key layout, so
+  // existing installs keep working untouched.
+  static const _pwCombined = 'auth.pw_v2';
+  static const _pinCombined = 'auth.pin_v2';
+
   Future<bool> hasAccount() async => (await _s.read(key: _email)) != null;
   Future<String?> readEmail() => _s.read(key: _email);
 
-  Future<StoredSecret?> readPassword() => _read(_pwSalt, _pwHash);
-  Future<StoredSecret?> readPin() => _read(_pinSalt, _pinHash);
+  Future<StoredSecret?> readPassword() => _read(_pwCombined, _pwSalt, _pwHash);
+  Future<StoredSecret?> readPin() => _read(_pinCombined, _pinSalt, _pinHash);
 
-  Future<StoredSecret?> _read(String saltKey, String hashKey) async {
+  Future<StoredSecret?> _read(
+      String combinedKey, String saltKey, String hashKey) async {
+    final combined = await _s.read(key: combinedKey);
+    if (combined != null) {
+      // Present but malformed: fail closed, never fall back to an older value.
+      try {
+        final parts = combined.split('.');
+        if (parts.length != 2) return null;
+        return StoredSecret(base64Decode(parts[0]), base64Decode(parts[1]));
+      } catch (_) {
+        return null;
+      }
+    }
     final salt = await _s.read(key: saltKey);
     final hash = await _s.read(key: hashKey);
     if (salt == null || hash == null) return null;
@@ -52,21 +72,26 @@ class CredentialStore {
     await _s.write(key: _email, value: email);
   }
 
+  String _combine(StoredSecret s) =>
+      '${base64Encode(s.salt)}.${base64Encode(s.hash)}';
+
   Future<void> savePassword(StoredSecret secret) async {
-    await _s.write(key: _pwSalt, value: base64Encode(secret.salt));
-    await _s.write(key: _pwHash, value: base64Encode(secret.hash));
+    await _s.write(key: _pwCombined, value: _combine(secret));
+    await _s.delete(key: _pwSalt);
+    await _s.delete(key: _pwHash);
   }
 
   Future<void> savePin(StoredSecret secret) async {
-    await _s.write(key: _pinSalt, value: base64Encode(secret.salt));
-    await _s.write(key: _pinHash, value: base64Encode(secret.hash));
+    await _s.write(key: _pinCombined, value: _combine(secret));
+    await _s.delete(key: _pinSalt);
+    await _s.delete(key: _pinHash);
   }
 
   Future<bool> biometricEnabled() async => (await _s.read(key: _bio)) == '1';
 
   // ---- brute-force counters, one set per scope ('pw' or 'pin') ----
-  Future<int> failures(String scope) async =>
-      int.tryParse(await _s.read(key: 'auth.fails.$scope') ?? '') ?? 0;
+  Future<int> failures(String scope) async => max(
+      0, int.tryParse(await _s.read(key: 'auth.fails.$scope') ?? '') ?? 0);
 
   Future<int> incrementFailures(String scope) async {
     final n = (await failures(scope)) + 1;

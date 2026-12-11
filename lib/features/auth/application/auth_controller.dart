@@ -4,6 +4,7 @@ import 'dart:math';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/database/database_provider.dart';
+import '../../../core/security/file_crypto.dart';
 import '../../../core/security/password_hasher.dart';
 import '../../../core/storage/temp_cleaner.dart';
 import '../data/biometric_service.dart';
@@ -14,14 +15,43 @@ enum AuthStage { loading, needsSetup, loggedOut, needsSecondFactor, unlocked }
 final credentialStoreProvider = Provider((_) => CredentialStore());
 final biometricServiceProvider = Provider((_) => BiometricService());
 
+/// Wall clock used for lockout timestamps. Overridable so tests can simulate
+/// time passing and the device clock moving backwards.
+final authClockProvider = Provider<DateTime Function()>((_) => DateTime.now);
+
 final authControllerProvider =
     NotifierProvider<AuthController, AuthStage>(AuthController.new);
 
 class AuthController extends Notifier<AuthStage> {
   static const _maxPinFailures = 10;
+  static const _lockoutAfter = 5;
+  static const _maxCooldown = Duration(minutes: 15);
+  static const _genericError = 'Something went wrong. Please try again.';
 
   CredentialStore get _store => ref.read(credentialStoreProvider);
   BiometricService get _bio => ref.read(biometricServiceProvider);
+  DateTime _now() => ref.read(authClockProvider)();
+
+  /// Cooldown after [failures] consecutive failures: none below 5, then
+  /// 30s, 60s, 120s ... capped at 15 minutes.
+  static Duration cooldownFor(int failures) => failures < _lockoutAfter
+      ? Duration.zero
+      : Duration(
+          seconds: min(30 * pow(2, min(failures - _lockoutAfter, 10)).toInt(),
+              _maxCooldown.inSeconds));
+
+  // Credential checks run one at a time: two rapid submissions can never both
+  // read the same attempt counter (which would let a burst of guesses count
+  // as one failure).
+  Future<void> _tail = Future<void>.value();
+  Future<T> _serial<T>(Future<T> Function() body) {
+    final prev = _tail;
+    final done = Completer<void>();
+    _tail = done.future;
+    return prev.then((_) => body()).whenComplete(done.complete);
+  }
+
+  bool _bioInFlight = false;
 
   @override
   AuthStage build() {
@@ -30,9 +60,15 @@ class AuthController extends Notifier<AuthStage> {
   }
 
   Future<void> _init() async {
-    state = await _store.hasAccount()
-        ? AuthStage.loggedOut
-        : AuthStage.needsSetup;
+    // Every launch starts locked: the only stages reachable from here are
+    // needsSetup (no account) and loggedOut. An unreadable store fails closed.
+    try {
+      state = await _store.hasAccount()
+          ? AuthStage.loggedOut
+          : AuthStage.needsSetup;
+    } catch (_) {
+      state = AuthStage.loggedOut;
+    }
   }
 
   /// Same checks setup() applies; lets the Setup screen validate before it
@@ -57,86 +93,135 @@ class AuthController extends Notifier<AuthStage> {
     if (problem != null) return problem;
     final e = email.trim().toLowerCase();
 
-    final pwSalt = PasswordHasher.newSalt();
-    final pinSalt = PasswordHasher.newSalt();
-    await _store.saveAccount(
-      email: e,
-      password: StoredSecret(pwSalt, await PasswordHasher.hash(password, pwSalt)),
-      pin: StoredSecret(pinSalt, await PasswordHasher.hash(pin, pinSalt)),
-      biometricEnabled: await _bio.isAvailable(),
-    );
+    try {
+      final pwSalt = PasswordHasher.newSalt();
+      final pinSalt = PasswordHasher.newSalt();
+      await _store.saveAccount(
+        email: e,
+        password:
+            StoredSecret(pwSalt, await PasswordHasher.hash(password, pwSalt)),
+        pin: StoredSecret(pinSalt, await PasswordHasher.hash(pin, pinSalt)),
+        biometricEnabled: await _bio.isAvailable(),
+      );
+    } catch (_) {
+      return _genericError;
+    }
     state = AuthStage.unlocked;
     return null;
   }
 
   // ---------- step 1: email + primary password ----------
-  Future<String?> login(String email, String password) async {
-    if (state != AuthStage.loggedOut) return 'Not available.';
-    final wait = await _lockoutRemaining('pw');
-    if (wait != null) return _tooMany(wait);
+  Future<String?> login(String email, String password) => _serial(() async {
+        if (state != AuthStage.loggedOut) return 'Not available.';
+        try {
+          final wait = await _lockoutRemaining('pw');
+          if (wait != null) return _tooMany(wait);
 
-    final storedEmail = await _store.readEmail();
-    final pw = await _store.readPassword();
-    if (storedEmail == null || pw == null) return 'Account not found.';
+          final storedEmail = await _store.readEmail();
+          final pw = await _store.readPassword();
+          if (storedEmail == null || pw == null) return 'Account not found.';
 
-    // Always hash, so timing doesn't reveal whether the email matched.
-    final h = await PasswordHasher.hash(password, pw.salt);
-    final ok = PasswordHasher.constantTimeEquals(h, pw.hash) &&
-        email.trim().toLowerCase() == storedEmail;
+          // Always hash, so timing doesn't reveal whether the email matched.
+          final h = await PasswordHasher.hash(password, pw.salt);
+          final ok = PasswordHasher.constantTimeEquals(h, pw.hash) &&
+              email.trim().toLowerCase() == storedEmail;
+          FileCrypto.zeroize(h);
+          FileCrypto.zeroize(pw.hash);
+          FileCrypto.zeroize(pw.salt);
 
-    if (!ok) {
-      await _recordFailure('pw');
-      return 'Invalid email or password.';
-    }
-    await _store.clearFailures('pw');
-    state = AuthStage.needsSecondFactor;
-    return null;
-  }
+          if (state != AuthStage.loggedOut) return 'Not available.';
+          if (!ok) {
+            await _recordFailure('pw');
+            return 'Invalid email or password.';
+          }
+          await _store.clearFailures('pw');
+          state = AuthStage.needsSecondFactor;
+          return null;
+        } catch (_) {
+          return _genericError; // never expose storage exceptions
+        }
+      });
 
   // ---------- step 2: biometric or PIN ----------
-  Future<bool> biometricReady() async =>
-      await _store.biometricEnabled() && await _bio.isAvailable();
+  Future<bool> biometricReady() async {
+    try {
+      return await _store.biometricEnabled() && await _bio.isAvailable();
+    } catch (_) {
+      return false; // fail closed: PIN is required
+    }
+  }
 
+  /// Biometrics never bypass a PIN lockout, never run twice at once, and
+  /// every condition is re-checked after the system prompt returns (the user
+  /// may have signed out, or the app locked, while it was open).
   Future<bool> unlockWithBiometric() async {
-    if (state != AuthStage.needsSecondFactor) return false;
-    if (await _bio.authenticate()) {
+    if (state != AuthStage.needsSecondFactor || _bioInFlight) return false;
+    _bioInFlight = true;
+    try {
+      if (await _lockoutRemaining('pin') != null) return false;
+      if (!await biometricReady()) return false;
+      if (!await _bio.authenticate()) return false;
+      if (state != AuthStage.needsSecondFactor) return false;
+      if (await _lockoutRemaining('pin') != null) return false;
+      await _store.clearFailures('pin');
       state = AuthStage.unlocked;
       return true;
+    } catch (_) {
+      return false; // any error: stay locked, PIN still available
+    } finally {
+      _bioInFlight = false;
     }
-    return false;
   }
 
-  Future<String?> unlockWithPin(String pin) async {
-    if (state != AuthStage.needsSecondFactor) return 'Not available.';
-    final wait = await _lockoutRemaining('pin');
-    if (wait != null) return _tooMany(wait);
+  Future<String?> unlockWithPin(String pin) => _serial(() async {
+        if (state != AuthStage.needsSecondFactor) return 'Not available.';
+        try {
+          final wait = await _lockoutRemaining('pin');
+          if (wait != null) return _tooMany(wait);
 
-    final stored = await _store.readPin();
-    if (stored == null) return 'Account not found.';
-    final h = await PasswordHasher.hash(pin, stored.salt);
+          if (!RegExp(r'^\d{6}$').hasMatch(pin)) return 'Wrong PIN.';
+          final stored = await _store.readPin();
+          if (stored == null) return 'Account not found.';
+          final h = await PasswordHasher.hash(pin, stored.salt);
+          final match = PasswordHasher.constantTimeEquals(h, stored.hash);
+          FileCrypto.zeroize(h);
+          FileCrypto.zeroize(stored.hash);
+          FileCrypto.zeroize(stored.salt);
 
-    if (PasswordHasher.constantTimeEquals(h, stored.hash)) {
-      await _store.clearFailures('pin');
-      state = AuthStage.unlocked;
-      return null;
-    }
-    final n = await _recordFailure('pin');
-    if (n >= _maxPinFailures) {
-      await _store.clearFailures('pin');
-      state = AuthStage.loggedOut; // must pass the password step again
-      return 'Too many wrong PINs. Please sign in again.';
-    }
-    return 'Wrong PIN.';
-  }
+          // The user may have signed out / the app may have locked while the
+          // (slow) hash ran; a late "correct" answer must not unlock.
+          if (state != AuthStage.needsSecondFactor) return 'Not available.';
+
+          if (match) {
+            await _store.clearFailures('pin');
+            state = AuthStage.unlocked;
+            return null;
+          }
+          final n = await _recordFailure('pin');
+          if (n >= _maxPinFailures) {
+            await _store.clearFailures('pin');
+            state = AuthStage.loggedOut; // must pass the password step again
+            return 'Too many wrong PINs. Please sign in again.';
+          }
+          return 'Wrong PIN.';
+        } catch (_) {
+          return _genericError;
+        }
+      });
 
   // ---------- change credentials (needs the CURRENT password) ----------
+  // Callers hold the serial lock.
   Future<String?> _verifyCurrentPassword(String current) async {
     final wait = await _lockoutRemaining('pw'); // same brute-force limits
     if (wait != null) return _tooMany(wait);
     final pw = await _store.readPassword();
     if (pw == null) return 'Account not found.';
     final h = await PasswordHasher.hash(current, pw.salt);
-    if (!PasswordHasher.constantTimeEquals(h, pw.hash)) {
+    final ok = PasswordHasher.constantTimeEquals(h, pw.hash);
+    FileCrypto.zeroize(h);
+    FileCrypto.zeroize(pw.hash);
+    FileCrypto.zeroize(pw.salt);
+    if (!ok) {
       await _recordFailure('pw');
       return 'Current password is incorrect.';
     }
@@ -144,29 +229,47 @@ class AuthController extends Notifier<AuthStage> {
     return null;
   }
 
-  Future<String?> changePassword(String current, String next) async {
-    if (state != AuthStage.unlocked) return 'Not available.';
-    final err = await _verifyCurrentPassword(current);
-    if (err != null) return err;
-    if (next.length < 10) return 'New password must be at least 10 characters.';
-    if (next == current) return 'Choose a password different from the current one.';
-    final salt = PasswordHasher.newSalt();
-    await _store.savePassword(
-        StoredSecret(salt, await PasswordHasher.hash(next, salt)));
-    return null;
-  }
+  Future<String?> changePassword(String current, String next) =>
+      _serial(() async {
+        if (state != AuthStage.unlocked) return 'Not available.';
+        try {
+          final err = await _verifyCurrentPassword(current);
+          if (err != null) return err;
+          if (state != AuthStage.unlocked) return 'Not available.';
+          if (next.length < 10) {
+            return 'New password must be at least 10 characters.';
+          }
+          if (next == current) {
+            return 'Choose a password different from the current one.';
+          }
+          final salt = PasswordHasher.newSalt();
+          await _store.savePassword(
+              StoredSecret(salt, await PasswordHasher.hash(next, salt)));
+          return null;
+        } catch (_) {
+          return _genericError;
+        }
+      });
 
-  Future<String?> changePin(String currentPassword, String newPin) async {
-    if (state != AuthStage.unlocked) return 'Not available.';
-    final err = await _verifyCurrentPassword(currentPassword);
-    if (err != null) return err;
-    if (!RegExp(r'^\d{6}$').hasMatch(newPin)) return 'PIN must be exactly 6 digits.';
-    final salt = PasswordHasher.newSalt();
-    await _store.savePin(
-        StoredSecret(salt, await PasswordHasher.hash(newPin, salt)));
-    await _store.clearFailures('pin');
-    return null;
-  }
+  Future<String?> changePin(String currentPassword, String newPin) =>
+      _serial(() async {
+        if (state != AuthStage.unlocked) return 'Not available.';
+        try {
+          final err = await _verifyCurrentPassword(currentPassword);
+          if (err != null) return err;
+          if (state != AuthStage.unlocked) return 'Not available.';
+          if (!RegExp(r'^\d{6}$').hasMatch(newPin)) {
+            return 'PIN must be exactly 6 digits.';
+          }
+          final salt = PasswordHasher.newSalt();
+          await _store.savePin(
+              StoredSecret(salt, await PasswordHasher.hash(newPin, salt)));
+          await _store.clearFailures('pin');
+          return null;
+        } catch (_) {
+          return _genericError;
+        }
+      });
 
   // ---------- locking ----------
   /// Auto-lock / manual lock: back to the second factor only.
@@ -193,18 +296,33 @@ class AuthController extends Notifier<AuthStage> {
   // ---------- brute-force protection ----------
   Future<int> _recordFailure(String scope) async {
     final n = await _store.incrementFailures(scope);
-    if (n >= 5) {
-      final secs = min(30 * pow(2, n - 5).toInt(), 900); // 30s ... 15min cap
-      await _store.setLockout(scope, DateTime.now().add(Duration(seconds: secs)));
+    final cooldown = cooldownFor(n);
+    if (cooldown > Duration.zero) {
+      await _store.setLockout(scope, _now().add(cooldown));
     }
     return n;
   }
 
+  /// Remaining lockout, or null. If the device clock was moved backwards the
+  /// stored expiry can lie far in the future; the remaining time is capped to
+  /// the cooldown that the current failure count actually earns (never more
+  /// than 15 minutes) and the stored expiry is repaired, so a clock rollback
+  /// can neither bypass nor permanently extend a lockout.
   Future<Duration?> _lockoutRemaining(String scope) async {
     final until = await _store.lockoutUntil(scope);
     if (until == null) return null;
-    final left = until.difference(DateTime.now());
-    return left.isNegative ? null : left;
+    final now = _now();
+    var left = until.difference(now);
+    if (left <= Duration.zero) return null;
+
+    final n = await _store.failures(scope);
+    final earned = n >= _lockoutAfter ? cooldownFor(n) : _maxCooldown;
+    final cap = earned > _maxCooldown ? _maxCooldown : earned;
+    if (left > cap) {
+      left = cap;
+      await _store.setLockout(scope, now.add(cap));
+    }
+    return left;
   }
 
   String _tooMany(Duration d) =>
