@@ -15,9 +15,10 @@
       - tools:replace makes these values win over any library that sets the same attribute.
     -->
     <application
-        android:label="family_vault"
+        android:label="Family Vault"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
         android:allowBackup="false"
         android:fullBackupContent="@xml/backup_rules"
         android:dataExtractionRules="@xml/data_extraction_rules"

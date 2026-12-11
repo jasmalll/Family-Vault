@@ -133,6 +133,9 @@ class _BillFormSheetState extends State<BillFormSheet> {
             Text(widget.heading, style: t.titleLarge),
             const SizedBox(height: 16),
             TextField(
+              autocorrect: false,
+              enableSuggestions: false,
+              enableIMEPersonalizedLearning: false,
               controller: _title,
               textCapitalization: TextCapitalization.sentences,
               maxLength: 60,
@@ -141,6 +144,9 @@ class _BillFormSheetState extends State<BillFormSheet> {
             ),
             const SizedBox(height: 4),
             TextField(
+              autocorrect: false,
+              enableSuggestions: false,
+              enableIMEPersonalizedLearning: false,
               controller: _amount,
               keyboardType:
                   const TextInputType.numberWithOptions(decimal: true),
@@ -173,6 +179,9 @@ class _BillFormSheetState extends State<BillFormSheet> {
             ),
             const SizedBox(height: 16),
             TextField(
+              autocorrect: false,
+              enableSuggestions: false,
+              enableIMEPersonalizedLearning: false,
               controller: _tags,
               decoration: const InputDecoration(
                 labelText: 'Tags',

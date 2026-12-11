@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../backup/backup_actions.dart';
 import '../application/auth_controller.dart';
+import '../../../core/security/secure_input.dart';
 
 /// One-time provisioning. The router only shows this while no account exists;
 /// the controller refuses to run it a second time.
@@ -109,6 +110,8 @@ class _SetupScreenState extends ConsumerState<SetupScreen> {
                       'recovery if you forget these, so store them safely.'),
                   const SizedBox(height: 16),
                   TextField(
+                    enableSuggestions: false,
+                    enableIMEPersonalizedLearning: false,
                     controller: _email,
                     keyboardType: TextInputType.emailAddress,
                     autocorrect: false,
@@ -116,6 +119,10 @@ class _SetupScreenState extends ConsumerState<SetupScreen> {
                   ),
                   const SizedBox(height: 12),
                   TextField(
+                    autocorrect: false,
+                    enableSuggestions: false,
+                    enableIMEPersonalizedLearning: false,
+                    contextMenuBuilder: secretFieldContextMenu,
                     controller: _pw,
                     obscureText: true,
                     decoration: const InputDecoration(
@@ -123,6 +130,10 @@ class _SetupScreenState extends ConsumerState<SetupScreen> {
                   ),
                   const SizedBox(height: 12),
                   TextField(
+                    autocorrect: false,
+                    enableSuggestions: false,
+                    enableIMEPersonalizedLearning: false,
+                    contextMenuBuilder: secretFieldContextMenu,
                     controller: _pw2,
                     obscureText: true,
                     decoration:
@@ -130,6 +141,10 @@ class _SetupScreenState extends ConsumerState<SetupScreen> {
                   ),
                   const SizedBox(height: 12),
                   TextField(
+                    autocorrect: false,
+                    enableSuggestions: false,
+                    enableIMEPersonalizedLearning: false,
+                    contextMenuBuilder: secretFieldContextMenu,
                     controller: _pin,
                     obscureText: true,
                     keyboardType: TextInputType.number,
@@ -139,6 +154,10 @@ class _SetupScreenState extends ConsumerState<SetupScreen> {
                         const InputDecoration(labelText: 'Secondary PIN (6 digits)'),
                   ),
                   TextField(
+                    autocorrect: false,
+                    enableSuggestions: false,
+                    enableIMEPersonalizedLearning: false,
+                    contextMenuBuilder: secretFieldContextMenu,
                     controller: _pin2,
                     obscureText: true,
                     keyboardType: TextInputType.number,

@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Shield with a keyhole cut-out, emerald-teal on the navy background.
+     Artwork spans x 29..79, y 27..84 of the 108 viewport, i.e. inside the
+     66dp safe zone (circle radius 33 around the centre), so circular, squircle
+     and rounded-square masks never clip it. The keyhole is a true hole
+     (evenOdd), so the navy background shows through. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillType="evenOdd"
+        android:pathData="M54,27 L79,36 L79,55 C79,68 68,78 54,84 C40,78 29,68 29,55 L29,36 Z M51,55.77 L49.5,68 L58.5,68 L57,55.77 A6.5,6.5 0 1,0 51,55.77 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="54"
+                android:startY="27"
+                android:endX="54"
+                android:endY="84"
+                android:type="linear">
+                <item android:color="#FF5EEAD4" android:offset="0.0" />
+                <item android:color="#FF10B981" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+</vector>

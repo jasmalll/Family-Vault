@@ -27,6 +27,9 @@ class VaultSearchField extends StatelessWidget {
       child: ValueListenableBuilder<TextEditingValue>(
         valueListenable: controller,
         builder: (_, value, _) => TextField(
+          autocorrect: false,
+          enableSuggestions: false,
+          enableIMEPersonalizedLearning: false,
           controller: controller,
           onChanged: onChanged,
           textInputAction: TextInputAction.search,

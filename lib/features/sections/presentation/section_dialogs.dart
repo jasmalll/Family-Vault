@@ -69,6 +69,9 @@ class _SectionEditorDialogState extends State<SectionEditorDialog> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             TextField(
+              autocorrect: false,
+              enableSuggestions: false,
+              enableIMEPersonalizedLearning: false,
               controller: _name,
               autofocus: true,
               maxLength: 30,

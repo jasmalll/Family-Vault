@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../../core/security/secure_input.dart';
 
 const kMinPassphraseLength = 12;
 
@@ -78,6 +79,8 @@ class _PassphraseDialogState extends State<_PassphraseDialog> {
                 ),
               ),
             TextField(
+              enableIMEPersonalizedLearning: false,
+              contextMenuBuilder: secretFieldContextMenu,
               controller: _pass,
               obscureText: _obscure,
               autofocus: true,
@@ -100,6 +103,8 @@ class _PassphraseDialogState extends State<_PassphraseDialog> {
             if (widget.create) ...[
               const SizedBox(height: 12),
               TextField(
+                enableIMEPersonalizedLearning: false,
+                contextMenuBuilder: secretFieldContextMenu,
                 controller: _confirm,
                 obscureText: _obscure,
                 autocorrect: false,

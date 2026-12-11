@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../application/auth_controller.dart';
+import '../../../core/security/secure_input.dart';
 
 /// Second step: biometric (auto-prompted) or the 6-digit PIN.
 class LockScreen extends ConsumerStatefulWidget {
@@ -76,6 +77,10 @@ class _LockScreenState extends ConsumerState<LockScreen> {
                       style: Theme.of(context).textTheme.headlineSmall),
                   const SizedBox(height: 24),
                   TextField(
+                    autocorrect: false,
+                    enableSuggestions: false,
+                    enableIMEPersonalizedLearning: false,
+                    contextMenuBuilder: secretFieldContextMenu,
                     controller: _pin,
                     autofocus: !_bioReady,
                     obscureText: true,

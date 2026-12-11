@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../application/auth_controller.dart';
+import '../../../core/security/secure_input.dart';
 
 class LoginScreen extends ConsumerStatefulWidget {
   const LoginScreen({super.key});
@@ -59,6 +60,8 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                       style: Theme.of(context).textTheme.headlineMedium),
                   const SizedBox(height: 24),
                   TextField(
+                    enableSuggestions: false,
+                    enableIMEPersonalizedLearning: false,
                     controller: _email,
                     keyboardType: TextInputType.emailAddress,
                     autocorrect: false,
@@ -67,6 +70,10 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                   ),
                   const SizedBox(height: 12),
                   TextField(
+                    autocorrect: false,
+                    enableSuggestions: false,
+                    enableIMEPersonalizedLearning: false,
+                    contextMenuBuilder: secretFieldContextMenu,
                     controller: _pw,
                     obscureText: _obscure,
                     onSubmitted: (_) => _busy ? null : _submit(),

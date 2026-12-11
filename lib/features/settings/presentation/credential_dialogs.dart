@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../auth/application/auth_controller.dart';
+import '../../../core/security/secure_input.dart';
 
 /// Returns true if the login password / PIN was changed.
 Future<bool> showChangeCredentialDialog(
@@ -78,6 +79,10 @@ class _ChangeCredentialDialogState
           mainAxisSize: MainAxisSize.min,
           children: [
             TextField(
+              autocorrect: false,
+              enableSuggestions: false,
+              enableIMEPersonalizedLearning: false,
+              contextMenuBuilder: secretFieldContextMenu,
               controller: _current,
               obscureText: true,
               autofocus: true,
@@ -85,6 +90,10 @@ class _ChangeCredentialDialogState
             ),
             const SizedBox(height: 12),
             TextField(
+              autocorrect: false,
+              enableSuggestions: false,
+              enableIMEPersonalizedLearning: false,
+              contextMenuBuilder: secretFieldContextMenu,
               controller: _next,
               obscureText: true,
               keyboardType: pin ? TextInputType.number : TextInputType.text,
@@ -94,6 +103,10 @@ class _ChangeCredentialDialogState
                   labelText: pin ? 'New PIN (6 digits)' : 'New password (10+ characters)'),
             ),
             TextField(
+              autocorrect: false,
+              enableSuggestions: false,
+              enableIMEPersonalizedLearning: false,
+              contextMenuBuilder: secretFieldContextMenu,
               controller: _confirm,
               obscureText: true,
               keyboardType: pin ? TextInputType.number : TextInputType.text,

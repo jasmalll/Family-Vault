@@ -102,6 +102,9 @@ class _DocumentFormSheetState extends State<DocumentFormSheet> {
             Text(widget.heading, style: t.titleLarge),
             const SizedBox(height: 16),
             TextField(
+              autocorrect: false,
+              enableSuggestions: false,
+              enableIMEPersonalizedLearning: false,
               controller: _title,
               textCapitalization: TextCapitalization.sentences,
               maxLength: 80,
@@ -145,6 +148,9 @@ class _DocumentFormSheetState extends State<DocumentFormSheet> {
             ],
             const SizedBox(height: 16),
             TextField(
+              autocorrect: false,
+              enableSuggestions: false,
+              enableIMEPersonalizedLearning: false,
               controller: _tags,
               decoration: const InputDecoration(
                 labelText: 'Tags',
