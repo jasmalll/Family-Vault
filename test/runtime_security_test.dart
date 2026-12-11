@@ -1,5 +1,3 @@
-import 'dart:typed_data';
-
 import 'package:family_vault/core/security/password_hasher.dart';
 import 'package:family_vault/core/security/runtime_security.dart';
 import 'package:family_vault/core/security/sensitive_memory.dart';
@@ -94,11 +92,13 @@ class _FakeDocService extends DocumentService {
       bytes;
 }
 
-Future<ProviderContainer> _unlocked({List<Override> extra = const []}) async {
+Future<ProviderContainer> _unlocked({Uint8List? fakeDocBytes}) async {
   final c = ProviderContainer(overrides: [
     credentialStoreProvider.overrideWithValue(CredentialStore(_MemStorage())),
     biometricServiceProvider.overrideWithValue(_Bio()),
-    ...extra,
+    if (fakeDocBytes != null)
+      documentServiceProvider
+          .overrideWith((ref) => _FakeDocService(ref, fakeDocBytes)),
   ]);
   addTearDown(c.dispose);
   c.read(authControllerProvider);
@@ -414,10 +414,7 @@ void main() {
 
     test('decrypted document bytes are zeroed when the vault locks', () async {
       final plain = Uint8List.fromList(List.filled(128, 0x5A));
-      final c = await _unlocked(extra: [
-        documentServiceProvider
-            .overrideWith((ref) => _FakeDocService(ref, plain)),
-      ]);
+      final c = await _unlocked(fakeDocBytes: plain);
       const key = (id: 'd1', encPath: 'x.enc', wrappedKey: 'k');
       final sub = c.listen(documentBytesProvider(key), (_, _) {});
       final loaded = await c.read(documentBytesProvider(key).future);
@@ -433,10 +430,7 @@ void main() {
     test('decrypted document bytes are zeroed when the viewer closes',
         () async {
       final plain = Uint8List.fromList(List.filled(128, 0x5A));
-      final c = await _unlocked(extra: [
-        documentServiceProvider
-            .overrideWith((ref) => _FakeDocService(ref, plain)),
-      ]);
+      final c = await _unlocked(fakeDocBytes: plain);
       const key = (id: 'd2', encPath: 'x.enc', wrappedKey: 'k');
       final sub = c.listen(documentBytesProvider(key), (_, _) {});
       await c.read(documentBytesProvider(key).future);
