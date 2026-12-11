@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/database/app_database.dart';
 import '../../../core/database/database_provider.dart';
+import '../../../core/security/sensitive_memory.dart';
 import '../../auth/application/auth_controller.dart';
 import 'document_service.dart';
 
@@ -26,15 +27,39 @@ final documentProvider =
 
 typedef ThumbKey = ({String id, String thumbPath, String wrappedKey});
 
+/// Runs [load] and ties the decrypted buffer to [ref]'s lifetime: the bytes are
+/// zeroed (and evicted from the image cache) when the provider is disposed, when
+/// the vault locks, or - if the provider was already gone - right after loading.
+Future<Uint8List?> _loadTracked(Ref ref, Future<Uint8List?> Function() load) async {
+  var disposed = false;
+  Uint8List? held;
+  ref.onDispose(() {
+    disposed = true;
+    SensitiveMemory.discard(held);
+    held = null;
+  });
+  final bytes = await load();
+  if (bytes == null) return null;
+  if (disposed) {
+    SensitiveMemory.discard(bytes);
+    throw StateError('The vault is locked.');
+  }
+  held = SensitiveMemory.track(bytes);
+  return bytes;
+}
+
 final thumbnailProvider =
     FutureProvider.autoDispose.family<Uint8List?, ThumbKey>((ref, k) async {
   if (ref.watch(authControllerProvider) != AuthStage.unlocked) return null;
   try {
-    return await ref.read(documentServiceProvider).decryptThumbnail(
-          id: k.id,
-          thumbPath: k.thumbPath,
-          wrappedKey: k.wrappedKey,
-        );
+    return await _loadTracked(
+      ref,
+      () => ref.read(documentServiceProvider).decryptThumbnail(
+            id: k.id,
+            thumbPath: k.thumbPath,
+            wrappedKey: k.wrappedKey,
+          ),
+    );
   } catch (_) {
     return null; // a broken thumbnail must never break the list
   }
@@ -49,9 +74,13 @@ final documentBytesProvider =
   if (ref.watch(authControllerProvider) != AuthStage.unlocked) {
     throw StateError('The vault is locked.');
   }
-  return ref.read(documentServiceProvider).decryptDocument(
-        id: k.id,
-        encPath: k.encPath,
-        wrappedKey: k.wrappedKey,
-      );
+  final bytes = await _loadTracked(
+    ref,
+    () => ref.read(documentServiceProvider).decryptDocument(
+          id: k.id,
+          encPath: k.encPath,
+          wrappedKey: k.wrappedKey,
+        ),
+  );
+  return bytes!; // decryptDocument never returns null
 });

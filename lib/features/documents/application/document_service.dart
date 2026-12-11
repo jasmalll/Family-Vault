@@ -105,14 +105,21 @@ class DocumentService {
         final EncryptResult result;
         if (isImage) {
           final bytes = await src.readAll();
-          result = await FileCrypto.encryptBytes(
-              data: bytes, dest: encFile, key: fileKey);
-          final thumb = await _makeThumbnail(bytes);
-          if (thumb != null) {
-            thumbRel = p.join(_folder, '$id.thumb.enc');
-            thumbFile = await _file(thumbRel);
-            await FileCrypto.encryptBytes(
-                data: thumb, dest: thumbFile, key: fileKey);
+          Uint8List? thumb;
+          try {
+            result = await FileCrypto.encryptBytes(
+                data: bytes, dest: encFile, key: fileKey);
+            thumb = await _makeThumbnail(bytes);
+            if (thumb != null) {
+              thumbRel = p.join(_folder, '$id.thumb.enc');
+              thumbFile = await _file(thumbRel);
+              await FileCrypto.encryptBytes(
+                  data: thumb, dest: thumbFile, key: fileKey);
+            }
+          } finally {
+            // Phase 6.1.4: the plaintext image buffers are not needed any more.
+            FileCrypto.zeroize(bytes);
+            if (thumb != null) FileCrypto.zeroize(thumb);
           }
         } else {
           result = await FileCrypto.encryptStream(

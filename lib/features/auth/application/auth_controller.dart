@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/database/database_provider.dart';
 import '../../../core/security/file_crypto.dart';
 import '../../../core/security/password_hasher.dart';
+import '../../../core/security/sensitive_memory.dart';
 import '../../../core/storage/temp_cleaner.dart';
 import '../data/biometric_service.dart';
 import '../data/credential_store.dart';
@@ -288,6 +289,8 @@ class AuthController extends Notifier<AuthStage> {
   /// the encrypted DB provider is invalidated, which closes the database.
   void _leaveUnlocked(AuthStage next) {
     state = next;
+    // Phase 6.1.4: zero decrypted buffers and drop decoded photos from RAM.
+    SensitiveMemory.wipeOnLock();
     ref.invalidate(databaseProvider);
     // No decrypted cache leftovers may survive a lock.
     unawaited(TempCleaner.sweepAll());

@@ -64,5 +64,28 @@
             <action android:name="android.intent.action.PROCESS_TEXT"/>
             <data android:mimeType="text/plain"/>
         </intent>
+        <!-- Phase 6.1.4: package-visibility entries (NOT a permission) so the runtime
+             security check can see well-known root / hooking-manager apps on Android 11+
+             without QUERY_ALL_PACKAGES. Without them those lookups silently report
+             "not installed". -->
+        <package android:name="com.topjohnwu.magisk"/>
+        <package android:name="eu.chainfire.supersu"/>
+        <package android:name="com.koushikdutta.superuser"/>
+        <package android:name="com.noshufou.android.su"/>
+        <package android:name="com.noshufou.android.su.elite"/>
+        <package android:name="com.thirdparty.superuser"/>
+        <package android:name="com.yellowes.su"/>
+        <package android:name="me.weishu.kernelsu"/>
+        <package android:name="com.kingroot.kinguser"/>
+        <package android:name="com.kingouser.com"/>
+        <package android:name="com.devadvance.rootcloak"/>
+        <package android:name="com.devadvance.rootcloakplus"/>
+        <package android:name="com.amphoras.hidemyroot"/>
+        <package android:name="com.zachspong.temprootremovejb"/>
+        <package android:name="de.robv.android.xposed.installer"/>
+        <package android:name="org.lsposed.manager"/>
+        <package android:name="io.github.lsposed.manager"/>
+        <package android:name="org.meowcat.edxposed.manager"/>
+        <package android:name="com.saurik.substrate"/>
     </queries>
 </manifest>

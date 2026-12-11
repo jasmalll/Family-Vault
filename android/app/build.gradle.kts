@@ -51,6 +51,43 @@ val requireReleaseSigning =
     providers.gradleProperty("requireReleaseSigning").orNull == "true" ||
         System.getenv("FV_REQUIRE_RELEASE_SIGNING") == "true"
 
+// ---------------------------------------------------------------------------
+// Expected release signing certificate (Phase 6.1.4 - APK integrity)
+//
+// OPTIONAL. SHA-256 fingerprint(s) of the certificate your RELEASE APK is signed with.
+// Compiled into BuildConfig.EXPECTED_CERT_SHA256 and compared at runtime with the
+// certificate the installed APK actually carries.
+//   * not configured -> the app reports "unpinned_signature" and keeps working
+//     (CI builds signed with the debug key are never blocked or flagged as tampered).
+//   * configured and different -> the app reports "tampered" (warning only; nothing is
+//     ever blocked, locked or wiped).
+// Sources, first match wins:
+//   1. Gradle property       -PexpectedCertSha256=...   (or ~/.gradle/gradle.properties)
+//   2. environment variable  FV_EXPECTED_CERT_SHA256
+//   3. android/key.properties   expectedCertSha256=...
+// Accepts upper/lower case, with or without ':' separators. Several fingerprints
+// (e.g. during a key rotation) may be separated by commas. A malformed value fails the
+// build instead of silently disabling the check.
+// ---------------------------------------------------------------------------
+val expectedCertSha256: String = run {
+    val raw = (providers.gradleProperty("expectedCertSha256").orNull
+        ?: System.getenv("FV_EXPECTED_CERT_SHA256")
+        ?: keystoreProperties.getProperty("expectedCertSha256")
+        ?: "").trim()
+    val parts = raw.split(",")
+        .map { it.replace(":", "").replace(" ", "").uppercase() }
+        .filter { it.isNotEmpty() }
+    parts.forEach {
+        if (!Regex("[0-9A-F]{64}").matches(it)) {
+            throw GradleException(
+                "expectedCertSha256 must be one or more SHA-256 fingerprints " +
+                    "(64 hex characters each, ':' separators allowed)."
+            )
+        }
+    }
+    parts.joinToString(",")
+}
+
 val releaseBuildRequested =
     gradle.startParameter.taskNames.any { it.contains("release", ignoreCase = true) }
 
@@ -89,6 +126,12 @@ android {
         // flag during build.
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+        // Phase 6.1.4: empty string = not pinned yet (see expectedCertSha256 above).
+        buildConfigField("String", "EXPECTED_CERT_SHA256", "\"$expectedCertSha256\"")
+    }
+
+    buildFeatures {
+        buildConfig = true
     }
 
     signingConfigs {
