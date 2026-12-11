@@ -59,7 +59,7 @@ void main() {
   test('truncation at a chunk boundary is detected', () async {
     final f = await encrypt(sample(3000));
     final raw = await f.readAsBytes();
-    await f.writeAsBytes(raw.sublist(0, raw.length - (952 + 16)) // drop the final 952-byte chunk + tag);
+    await f.writeAsBytes(raw.sublist(0, raw.length - (952 + 16))); // drop the final 952-byte chunk + tag
     await expectLater(
         FileCrypto.decryptToBytes(src: f, key: key), throwsA(anything));
   });
@@ -90,3 +90,4 @@ void main() {
         KeyWrap.unwrap(master, wrapped, 'doc-2'), throwsA(anything));
   });
 }
+
