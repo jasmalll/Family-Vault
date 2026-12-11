@@ -45,6 +45,11 @@ class BackupContents {
 class BackupCodec {
   static const defaultIterations = 600000;
   static const maxIterations = 5000000;
+
+  /// Backups declaring fewer PBKDF2 iterations than this are refused on read,
+  /// so a crafted file cannot push the user into a trivially weak KDF.
+  /// Every backup this app has ever written uses [defaultIterations].
+  static const minAcceptedIterations = 100000;
   static const maxManifestBytes = 64 * 1024 * 1024;
   static const _magic = [0x46, 0x56, 0x42, 0x4B]; // "FVBK"
   static const _version = 1;
@@ -72,21 +77,22 @@ class BackupCodec {
   }
 
   // PBKDF2 runs in a background isolate so the UI never freezes.
-  static Future<SecretKey> _derive(
+  // Returns the raw key bytes so the caller can wipe them when done.
+  static Future<Uint8List> _derive(
       String passphrase, Uint8List salt, int iterations) async {
     final bytes =
         await Isolate.run(() => _deriveBytes(passphrase, salt, iterations));
-    return SecretKey(bytes);
+    return bytes;
   }
 
-  static Future<List<int>> _deriveBytes(
+  static Future<Uint8List> _deriveBytes(
       String passphrase, Uint8List salt, int iterations) async {
     final key = await Pbkdf2(
       macAlgorithm: Hmac.sha256(),
       iterations: iterations,
       bits: 256,
     ).deriveKeyFromPassword(password: passphrase, nonce: salt);
-    return key.extractBytes();
+    return Uint8List.fromList(await key.extractBytes());
   }
 
   static Uint8List _entryHeader(int type, String name, int size) {
@@ -132,8 +138,14 @@ class BackupCodec {
         throw BackupException('Invalid file name in backup: ${f.name}');
       }
     }
-    final salt = FileCrypto.randomBytes(16);
-    final key = await _derive(passphrase, salt, iterations);
+    if (passphrase.isEmpty) {
+      throw const BackupException('A backup passphrase is required.');
+    }
+    if (iterations < 1 || iterations > maxIterations) {
+      throw const BackupException('Invalid key derivation settings.');
+    }
+    final salt = FileCrypto.randomBytes(16); // unique per backup, Random.secure()
+    final keyBytes = await _derive(passphrase, salt, iterations);
 
     final outer = Uint8List(_outerLength);
     outer.setRange(0, 4, _magic);
@@ -146,11 +158,14 @@ class BackupCodec {
       await FileCrypto.encryptStream(
         source: _inner(manifestBytes, files),
         dest: dest,
-        key: key,
+        key: SecretKey(keyBytes),
         leading: outer,
       );
     } on FileSystemException catch (e) {
       throw BackupException('Could not write the backup: ${e.message}');
+    } finally {
+      FileCrypto.zeroize(keyBytes);
+      FileCrypto.zeroize(manifestBytes);
     }
   }
 
@@ -161,6 +176,7 @@ class BackupCodec {
     required File src,
     required String passphrase,
     required Directory stagingDir,
+    int minIterations = minAcceptedIterations,
   }) async {
     final Uint8List head;
     try {
@@ -182,16 +198,16 @@ class BackupCodec {
     }
     final salt = Uint8List.fromList(head.sublist(5, 21));
     final iterations = ByteData.sublistView(head).getUint32(21, Endian.big);
-    if (iterations < 1 || iterations > maxIterations) {
+    if (iterations < minIterations || iterations > maxIterations) {
       throw const BackupException('This backup file is damaged.');
     }
 
-    final key = await _derive(passphrase, salt, iterations);
+    final keyBytes = await _derive(passphrase, salt, iterations);
     await _wipe(stagingDir);
     await stagingDir.create(recursive: true);
 
-    final reader = _Reader(
-        FileCrypto.decryptChunks(src: src, key: key, offset: _outerLength));
+    final reader = _Reader(FileCrypto.decryptChunks(
+        src: src, key: SecretKey(keyBytes), offset: _outerLength));
     Map<String, dynamic>? manifest;
     final staged = <String, File>{};
     try {
@@ -244,6 +260,7 @@ class BackupCodec {
           'Wrong passphrase, or the backup file is damaged.');
     } finally {
       await reader.close();
+      FileCrypto.zeroize(keyBytes);
     }
   }
 

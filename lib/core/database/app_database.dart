@@ -414,13 +414,24 @@ Future<AppDatabase> openAppDatabase(KeyManager keys) async {
     NativeDatabase.createInBackground(
       file,
       setup: (raw) {
-        // Fails loudly if the sqlite3mc hook is missing from pubspec.yaml.
+        // Fails loudly if the sqlite3mc hook is missing from pubspec.yaml
+        // (plain SQLite has no `cipher` pragma), so an unencrypted database
+        // is never opened silently.
         if (raw.select('PRAGMA cipher;').isEmpty) {
           throw StateError('SQLite3MultipleCiphers missing. Check pubspec hooks.');
         }
-        raw.execute("PRAGMA cipher = 'sqlcipher';"); // AES-256, SQLCipher format
-        raw.execute("PRAGMA key = '$keyHex';");
-        raw.select('SELECT count(*) FROM sqlite_master;'); // verifies the key
+        try {
+          raw.execute("PRAGMA cipher = 'sqlcipher';"); // AES-256, SQLCipher format
+          raw.execute("PRAGMA key = '$keyHex';");
+          raw.select('SELECT count(*) FROM sqlite_master;'); // verifies the key
+          // Keep SQLite's temporary sort/index files out of the filesystem.
+          raw.execute('PRAGMA temp_store = MEMORY;');
+        } catch (e) {
+          // SqliteException.toString() embeds the failing statement, which
+          // here contains the key. Never let it reach logs or stack traces.
+          throw StateError(
+              'Could not open the encrypted database (${e.runtimeType}).');
+        }
       },
     ),
   );

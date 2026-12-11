@@ -81,7 +81,7 @@ void main() {
     final backup = await writeBackup(v.manifest, v.files);
     final staging = Directory('${dir.path}/staging');
 
-    final got = await BackupCodec.read(
+    final got = await BackupCodec.read(minIterations: _iter, 
         src: backup, passphrase: _pass, stagingDir: staging);
     expect(got.manifest['format'], 1);
     expect(got.stagedFiles.keys.toSet(), {'doc-1.enc', 'doc-2.enc'});
@@ -107,7 +107,7 @@ void main() {
     final staging = Directory('${dir.path}/staging');
 
     await expectLater(
-      BackupCodec.read(src: backup, passphrase: 'not the passphrase', stagingDir: staging),
+      BackupCodec.read(minIterations: _iter, src: backup, passphrase: 'not the passphrase', stagingDir: staging),
       throwsA(isA<BackupException>()),
     );
     expect(await staging.exists() ? await staging.list().isEmpty : true, isTrue);
@@ -122,7 +122,7 @@ void main() {
     final staging = Directory('${dir.path}/staging');
 
     await expectLater(
-      BackupCodec.read(src: backup, passphrase: _pass, stagingDir: staging),
+      BackupCodec.read(minIterations: _iter, src: backup, passphrase: _pass, stagingDir: staging),
       throwsA(isA<BackupException>()),
     );
     expect(await staging.exists() ? await staging.list().isEmpty : true, isTrue);
@@ -136,7 +136,7 @@ void main() {
     final staging = Directory('${dir.path}/staging');
 
     await expectLater(
-      BackupCodec.read(src: backup, passphrase: _pass, stagingDir: staging),
+      BackupCodec.read(minIterations: _iter, src: backup, passphrase: _pass, stagingDir: staging),
       throwsA(isA<BackupException>()),
     );
   });
@@ -149,7 +149,7 @@ void main() {
     await backup.writeAsBytes(raw);
 
     await expectLater(
-      BackupCodec.read(
+      BackupCodec.read(minIterations: _iter, 
           src: backup, passphrase: _pass, stagingDir: Directory('${dir.path}/s')),
       throwsA(isA<BackupException>()),
     );
@@ -160,7 +160,7 @@ void main() {
     await junk.writeAsBytes(sample(400, 5));
     expect(await BackupCodec.looksLikeBackup(junk), isFalse);
     await expectLater(
-      BackupCodec.read(
+      BackupCodec.read(minIterations: _iter, 
           src: junk, passphrase: _pass, stagingDir: Directory('${dir.path}/s')),
       throwsA(isA<BackupException>()),
     );
@@ -181,5 +181,74 @@ void main() {
     expect(BackupCodec.isValidEntryName('..'), isFalse);
     expect(BackupCodec.isValidEntryName('a/b'), isFalse);
     expect(BackupCodec.isValidEntryName('.hidden'), isFalse);
+  });
+
+  test('each backup uses a fresh random salt and nonce prefix', () async {
+    final v = await makeVault();
+    final a = await writeBackup(v.manifest, v.files);
+    final aBytes = await a.readAsBytes();
+    await a.delete();
+    final b = await writeBackup(v.manifest, v.files);
+    final bBytes = await b.readAsBytes();
+    // outer header: magic(4) version(1) salt(16) iterations(4), then FVLT header
+    expect(aBytes.sublist(5, 21), isNot(equals(bBytes.sublist(5, 21))));
+    expect(aBytes.sublist(34, 42), isNot(equals(bBytes.sublist(34, 42))));
+    expect(aBytes.sublist(60), isNot(equals(bBytes.sublist(60))));
+  });
+
+  test('a modified iteration count is rejected', () async {
+    final v = await makeVault();
+    final backup = await writeBackup(v.manifest, v.files);
+    final raw = await backup.readAsBytes();
+    raw[24] ^= 0x01; // low byte of the big-endian iteration count
+    await backup.writeAsBytes(raw);
+    await expectLater(
+      BackupCodec.read(
+          minIterations: _iter,
+          src: backup,
+          passphrase: _pass,
+          stagingDir: Directory('${dir.path}/s')),
+      throwsA(isA<BackupException>()),
+    );
+  });
+
+  test('backups below the minimum iteration count are refused by default', () async {
+    final v = await makeVault();
+    final backup = await writeBackup(v.manifest, v.files); // _iter = 1000
+    await expectLater(
+      BackupCodec.read(
+          src: backup,
+          passphrase: _pass,
+          stagingDir: Directory('${dir.path}/s')),
+      throwsA(isA<BackupException>()),
+    );
+  });
+
+  test('an empty passphrase is refused when writing', () async {
+    final v = await makeVault();
+    await expectLater(
+      BackupCodec.write(
+          dest: File('${dir.path}/e.fvault'),
+          passphrase: '',
+          manifest: v.manifest,
+          files: v.files,
+          iterations: _iter),
+      throwsA(isA<BackupException>()),
+    );
+  });
+
+  test('a wrong passphrase leaves existing local files untouched', () async {
+    final v = await makeVault();
+    final backup = await writeBackup(v.manifest, v.files);
+    final before = await File('${dir.path}/doc-1.enc').readAsBytes();
+    await expectLater(
+      BackupCodec.read(
+          minIterations: _iter,
+          src: backup,
+          passphrase: 'wrong',
+          stagingDir: Directory('${dir.path}/s')),
+      throwsA(isA<BackupException>()),
+    );
+    expect(await File('${dir.path}/doc-1.enc').readAsBytes(), before);
   });
 }

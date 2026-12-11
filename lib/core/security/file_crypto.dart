@@ -17,6 +17,9 @@ class EncryptResult {
 ///   then, per chunk:   ciphertext | 16-byte GCM tag
 ///
 /// - chunk nonce = noncePrefix || chunkIndex (u32 BE), so nonces never repeat
+/// - the 8-byte prefix comes from Random.secure() once per file; it is bound
+///   to a per-file (or per-backup, KDF-derived) key, so a (key, nonce) pair is
+///   never reused. The on-disk format is unchanged from earlier releases.
 /// - AAD = header || chunkIndex || isLastChunk, which binds every chunk to its
 ///   position and to the end of the file: reordering, dropping or truncating
 ///   chunks makes authentication fail.
@@ -27,10 +30,35 @@ class FileCrypto {
   static const _headerLength = 17;
   static const _macLength = 16;
   static const _maxChunkSize = 16 * 1024 * 1024;
+  static const _maxChunks = 0xFFFFFFFF; // chunk counter is a u32
 
+  /// AES-256 key length in bytes.
+  static const keyLength = 32;
+
+  /// Cryptographically secure random bytes (OS CSPRNG via Random.secure()).
+  /// This is the only random source used for nonces, salts and keys.
   static Uint8List randomBytes(int length) {
     final rng = Random.secure();
     return Uint8List.fromList(List.generate(length, (_) => rng.nextInt(256)));
+  }
+
+  /// Best-effort overwrite of a key/secret buffer. Silently ignores buffers
+  /// that cannot be modified (e.g. unmodifiable views).
+  static void zeroize(List<int> bytes) {
+    try {
+      bytes.fillRange(0, bytes.length, 0);
+    } catch (_) {}
+  }
+
+  /// Throws unless [key] is exactly 256 bits. The message never contains key
+  /// material.
+  static Future<void> requireAes256Key(SecretKey key) async {
+    // Not zeroized here: depending on the SecretKey implementation the list
+    // may be the key's own storage rather than a copy.
+    final ok = (await key.extractBytes()).length == keyLength;
+    if (!ok) {
+      throw ArgumentError('An AES-256 key must be exactly 32 bytes.');
+    }
   }
 
   static Uint8List _header(int chunkSize, Uint8List prefix) {
@@ -66,8 +94,12 @@ class FileCrypto {
     int chunkSize = defaultChunkSize,
     List<int>? leading,
   }) async {
+    if (chunkSize <= 0 || chunkSize > _maxChunkSize) {
+      throw ArgumentError('Invalid chunk size.');
+    }
+    await requireAes256Key(key);
     final aes = AesGcm.with256bits();
-    final prefix = randomBytes(8);
+    final prefix = randomBytes(8); // fresh random per file; see class docs
     final header = _header(chunkSize, prefix);
     final sink = dest.openWrite();
     final buffer = BytesBuilder(copy: false);
@@ -75,6 +107,9 @@ class FileCrypto {
     var total = 0;
 
     Future<void> emit(Uint8List plain, bool last) async {
+      if (counter >= _maxChunks) {
+        throw const FormatException('File is too large to encrypt.');
+      }
       final box = await aes.encrypt(
         plain,
         secretKey: key,
@@ -154,6 +189,7 @@ class FileCrypto {
     required SecretKey key,
     int offset = 0,
   }) async* {
+    await requireAes256Key(key);
     final aes = AesGcm.with256bits();
     final raf = await src.open();
     try {
@@ -213,7 +249,14 @@ class FileCrypto {
 /// Wraps / unwraps a per-file data key with the master key from Keystore.
 /// The document id is bound in as AAD, so a wrapped key cannot be moved to
 /// another row.
+///
+/// Stored format (unchanged): base64( nonce(12) | key(32) | tag(16) ).
 class KeyWrap {
+  static const _nonceLength = 12;
+  static const _macLength = 16;
+  static const _wrappedLength =
+      _nonceLength + FileCrypto.keyLength + _macLength;
+
   static List<int> _aad(String docId) => utf8.encode('fvlt-key:$docId');
 
   static Future<String> wrap(
@@ -221,8 +264,16 @@ class KeyWrap {
     List<int> fileKey,
     String docId,
   ) async {
-    final box = await AesGcm.with256bits()
-        .encrypt(fileKey, secretKey: master, aad: _aad(docId));
+    await FileCrypto.requireAes256Key(master);
+    if (fileKey.length != FileCrypto.keyLength) {
+      throw ArgumentError('A file key must be exactly 32 bytes.');
+    }
+    final box = await AesGcm.with256bits().encrypt(
+      fileKey,
+      secretKey: master,
+      nonce: FileCrypto.randomBytes(_nonceLength), // fresh Random.secure() nonce
+      aad: _aad(docId),
+    );
     return base64Encode(box.concatenation());
   }
 
@@ -231,13 +282,22 @@ class KeyWrap {
     String wrapped,
     String docId,
   ) async {
+    await FileCrypto.requireAes256Key(master);
+    final raw = base64Decode(wrapped);
+    if (raw.length != _wrappedLength) {
+      throw const FormatException('Invalid wrapped key.');
+    }
     final box = SecretBox.fromConcatenation(
-      base64Decode(wrapped),
-      nonceLength: 12,
-      macLength: 16,
+      raw,
+      nonceLength: _nonceLength,
+      macLength: _macLength,
     );
     final bytes = await AesGcm.with256bits()
         .decrypt(box, secretKey: master, aad: _aad(docId));
+    if (bytes.length != FileCrypto.keyLength) {
+      FileCrypto.zeroize(bytes);
+      throw const FormatException('Invalid wrapped key.');
+    }
     return SecretKey(bytes);
   }
 }
