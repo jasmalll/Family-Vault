@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  HTTPS only. No cleartext HTTP, no user-installed CAs. The app makes no network
+  requests today; this keeps it that way if a dependency ever tries.
+  (Flutter debug tooling uses local sockets and is not affected.)
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors>
+            <certificates src="system"/>
+        </trust-anchors>
+    </base-config>
+</network-security-config>

@@ -1,7 +1,69 @@
+import java.io.FileInputStream
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
+}
+
+// ---------------------------------------------------------------------------
+// Release signing (Phase 6.1.1)
+//
+// Credentials are NEVER stored in source control. They are read from either:
+//   1. android/key.properties  (git-ignored; see android/.gitignore), or
+//   2. environment variables (for CI): FV_RELEASE_STORE_FILE, FV_RELEASE_STORE_PASSWORD,
+//      FV_RELEASE_KEY_ALIAS, FV_RELEASE_KEY_PASSWORD
+//
+// key.properties format:
+//   storeFile=/absolute/path/to/upload-keystore.jks
+//   storePassword=...
+//   keyAlias=...
+//   keyPassword=...
+//
+// If no release key is configured, the release build falls back to the debug key,
+// exactly as before, so `flutter run --release` and the existing CI keep working.
+// That APK is NOT safe to distribute. A warning is printed, and the build FAILS
+// instead if you pass -PrequireReleaseSigning=true (or set FV_REQUIRE_RELEASE_SIGNING=true).
+// ---------------------------------------------------------------------------
+val keystoreProperties = Properties().apply {
+    val file = rootProject.file("key.properties")
+    if (file.exists()) FileInputStream(file).use { load(it) }
+}
+
+fun releaseSigningValue(propertyName: String, envName: String): String? =
+    (keystoreProperties.getProperty(propertyName) ?: System.getenv(envName))
+        ?.trim()
+        ?.takeIf { it.isNotEmpty() }
+
+val releaseStoreFile = releaseSigningValue("storeFile", "FV_RELEASE_STORE_FILE")
+val releaseStorePassword = releaseSigningValue("storePassword", "FV_RELEASE_STORE_PASSWORD")
+val releaseKeyAlias = releaseSigningValue("keyAlias", "FV_RELEASE_KEY_ALIAS")
+val releaseKeyPassword = releaseSigningValue("keyPassword", "FV_RELEASE_KEY_PASSWORD")
+
+val hasReleaseSigning =
+    releaseStoreFile != null &&
+        releaseStorePassword != null &&
+        releaseKeyAlias != null &&
+        releaseKeyPassword != null
+
+val requireReleaseSigning =
+    providers.gradleProperty("requireReleaseSigning").orNull == "true" ||
+        System.getenv("FV_REQUIRE_RELEASE_SIGNING") == "true"
+
+val releaseBuildRequested =
+    gradle.startParameter.taskNames.any { it.contains("release", ignoreCase = true) }
+
+if (releaseBuildRequested && !hasReleaseSigning) {
+    val message =
+        "No release signing key configured (android/key.properties or FV_RELEASE_* " +
+            "environment variables). The release build would be signed with the DEBUG " +
+            "key and must not be distributed."
+    if (requireReleaseSigning) {
+        throw GradleException(message)
+    } else {
+        logger.warn("WARNING: $message")
+    }
 }
 
 android {
@@ -29,11 +91,29 @@ android {
         versionName = flutter.versionName
     }
 
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = file(releaseStoreFile!!)
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
+
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            // Never ship a debuggable build. (This is also the AGP default.)
+            isDebuggable = false
+            // Release key when configured; otherwise the previous behaviour (debug key).
+            // R8 code shrinking stays on Flutter's release default; no custom rules needed.
+            signingConfig =
+                if (hasReleaseSigning) {
+                    signingConfigs.getByName("release")
+                } else {
+                    signingConfigs.getByName("debug")
+                }
         }
     }
 }

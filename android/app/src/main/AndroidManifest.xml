@@ -1,9 +1,31 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
     <uses-permission android:name="android.permission.USE_BIOMETRIC"/>
+    <!--
+      Security hardening (Phase 6.1.1)
+      - allowBackup=false: the app's private data (encrypted DB, encrypted files,
+        Keystore-wrapped secrets) must never enter Android auto-backup or adb backup.
+        Keystore keys never leave the device, so a restored copy would be unreadable
+        anyway. The supported backup is the in-app passphrase-encrypted ".fvault" file.
+      - dataExtractionRules (Android 12+) and fullBackupContent (Android 11 and lower)
+        exclude every data domain from cloud backup and device-to-device transfer, as a
+        second layer in case allowBackup is ever changed.
+      - usesCleartextTraffic=false + networkSecurityConfig: HTTPS only, system CAs only.
+        The release app declares no INTERNET permission at all.
+      - tools:replace makes these values win over any library that sets the same attribute.
+    -->
     <application
         android:label="family_vault"
         android:name="${applicationName}"
-        android:icon="@mipmap/ic_launcher">
+        android:icon="@mipmap/ic_launcher"
+        android:allowBackup="false"
+        android:fullBackupContent="@xml/backup_rules"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:usesCleartextTraffic="false"
+        android:networkSecurityConfig="@xml/network_security_config"
+        tools:replace="android:allowBackup,android:fullBackupContent,android:dataExtractionRules,android:usesCleartextTraffic,android:networkSecurityConfig">
+        <!-- Exported ONLY because it is the launcher activity (MAIN/LAUNCHER filter).
+             It has no other intent filters, so there are no deep links or share targets. -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
