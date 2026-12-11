@@ -31,10 +31,6 @@ steps:
       channel: stable
       cache: true
 
-  - name: Configure Android SDK path
-    run: |
-      printf 'sdk.dir=%s\nflutter.sdk=%s\n' "$ANDROID_HOME" "$FLUTTER_ROOT" > android/local.properties
-
   - name: Install Flutter dependencies
     run: flutter pub get
 
@@ -54,39 +50,22 @@ steps:
     run: |
       APK="build/app/outputs/flutter-apk/app-release.apk"
       APKSIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
-
-      if [ -z "$APKSIGNER" ]; then
-        echo "ERROR: apksigner not found"
-        exit 1
-      fi
-
+      test -n "$APKSIGNER" || exit 1
       "$APKSIGNER" verify --verbose --print-certs "$APK"
 
   - name: Verify Android Manifest Security
     run: |
       APK="build/app/outputs/flutter-apk/app-release.apk"
       APKANALYZER="$(find "$ANDROID_HOME" -type f -name apkanalyzer | head -n 1)"
-
-      if [ -z "$APKANALYZER" ]; then
-        echo "ERROR: apkanalyzer not found"
-        exit 1
-      fi
+      test -n "$APKANALYZER" || exit 1
 
       "$APKANALYZER" manifest print "$APK" > manifest.txt
-
       cat manifest.txt
 
-      grep -Eq 'android:allowBackup="false"' manifest.txt || {
-        echo "ERROR: allowBackup is not false"
-        exit 1
-      }
+      grep -q 'android:allowBackup="false"' manifest.txt || exit 1
+      grep -q 'android:usesCleartextTraffic="false"' manifest.txt || exit 1
 
-      grep -Eq 'android:usesCleartextTraffic="false"' manifest.txt || {
-        echo "ERROR: Cleartext traffic is not disabled"
-        exit 1
-      }
-
-      if grep -Eq 'android:debuggable="true"' manifest.txt; then
+      if grep -q 'android:debuggable="true"' manifest.txt; then
         echo "ERROR: Release APK is debuggable"
         exit 1
       fi
