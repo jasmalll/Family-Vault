@@ -1,53 +1,111 @@
-name: Family Vault - Android APK Build
+name: Family Vault - Android APK Build & Security Tests
 
 on:
-  push:
-    branches:
-      - main
-      - master
-  workflow_dispatch:
+push:
+branches:
+- main
+- master
+workflow_dispatch:
 
 permissions:
-  contents: read
+contents: read
 
 jobs:
-  build-apk:
-    name: Build Release APK
-    runs-on: ubuntu-latest
+build-apk:
+name: Test, Security Check & Build Release APK
+runs-on: ubuntu-latest
 
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+steps:
+  - name: Checkout repository
+    uses: actions/checkout@v4
 
-      - name: Set up Java
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
+  - name: Set up Java
+    uses: actions/setup-java@v4
+    with:
+      distribution: temurin
+      java-version: '17'
 
-      - name: Set up Flutter
-        uses: subosito/flutter-action@v2
-        with:
-          channel: stable
-          cache: true
+  - name: Set up Flutter
+    uses: subosito/flutter-action@v2
+    with:
+      channel: stable
+      cache: true
 
-      - name: Configure Android SDK path
-        run: |
-          printf 'sdk.dir=%s\nflutter.sdk=%s\n' "$ANDROID_HOME" "$FLUTTER_ROOT" > android/local.properties
+  - name: Configure Android SDK path
+    run: |
+      printf 'sdk.dir=%s\nflutter.sdk=%s\n' "$ANDROID_HOME" "$FLUTTER_ROOT" > android/local.properties
 
-      - name: Install Flutter dependencies
-        run: flutter pub get
+  - name: Install Flutter dependencies
+    run: flutter pub get
 
-      - name: Generate Drift database files
-        run: dart run build_runner build --delete-conflicting-outputs
+  - name: Generate Drift database files
+    run: dart run build_runner build --delete-conflicting-outputs
 
-      - name: Build release APK
-        run: flutter build apk --release
+  - name: Flutter Static Analysis
+    run: flutter analyze
 
-      - name: Upload APK artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: family-vault-release-apk
-          path: build/app/outputs/flutter-apk/app-release.apk
-          if-no-files-found: error
-          retention-days: 14
+  - name: Run Flutter Tests
+    run: flutter test
+
+  - name: Build Release APK
+    run: flutter build apk --release
+
+  - name: Verify APK Signature
+    run: |
+      APK="build/app/outputs/flutter-apk/app-release.apk"
+      APKSIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
+
+      if [ -z "$APKSIGNER" ]; then
+        echo "ERROR: apksigner not found"
+        exit 1
+      fi
+
+      "$APKSIGNER" verify --verbose --print-certs "$APK"
+
+  - name: Verify Android Manifest Security
+    run: |
+      APK="build/app/outputs/flutter-apk/app-release.apk"
+      APKANALYZER="$(find "$ANDROID_HOME" -type f -name apkanalyzer | head -n 1)"
+
+      if [ -z "$APKANALYZER" ]; then
+        echo "ERROR: apkanalyzer not found"
+        exit 1
+      fi
+
+      "$APKANALYZER" manifest print "$APK" > manifest.txt
+
+      cat manifest.txt
+
+      grep -Eq 'android:allowBackup="false"' manifest.txt || {
+        echo "ERROR: allowBackup is not false"
+        exit 1
+      }
+
+      grep -Eq 'android:usesCleartextTraffic="false"' manifest.txt || {
+        echo "ERROR: Cleartext traffic is not disabled"
+        exit 1
+      }
+
+      if grep -Eq 'android:debuggable="true"' manifest.txt; then
+        echo "ERROR: Release APK is debuggable"
+        exit 1
+      fi
+
+      echo "Manifest security checks passed"
+
+  - name: Upload APK artifact
+    uses: actions/upload-artifact@v4
+    with:
+      name: family-vault-release-apk
+      path: build/app/outputs/flutter-apk/app-release.apk
+      if-no-files-found: error
+      retention-days: 14
+
+  - name: Upload Manifest Report
+    if: always()
+    uses: actions/upload-artifact@v4
+    with:
+      name: family-vault-manifest-report
+      path: manifest.txt
+      if-no-files-found: ignore
+      retention-days: 14
