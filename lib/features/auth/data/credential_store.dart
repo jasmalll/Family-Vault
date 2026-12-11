@@ -25,6 +25,12 @@ class CredentialStore {
   static const _pinHash = 'auth.pin_hash';
   static const _bio = 'auth.biometric_enabled';
 
+  // Persisted "signed in with email + password" session flag. '1' means the
+  // next cold start may go straight to the PIN / biometric lock screen. Any
+  // other state (missing, '0', unreadable, unknown value) means the next cold
+  // start must show the email + password screen. It is NEVER an unlocked flag.
+  static const _signedIn = 'auth.signed_in';
+
   // Phase 6.1.3: when a PIN/password is CHANGED, salt and hash are written as
   // ONE value (so a crash can never leave a new salt next to an old hash).
   // Reads prefer these keys and fall back to the legacy two-key layout, so
@@ -57,7 +63,30 @@ class CredentialStore {
     return StoredSecret(base64Decode(salt), base64Decode(hash));
   }
 
+  /// True only when the persisted flag is exactly '1'. A missing flag (installs
+  /// that predate this feature), '0', or any unexpected value is false, so the
+  /// caller falls back to the email + password screen. Storage read errors
+  /// propagate; the caller treats them as "not signed in".
+  Future<bool> isSignedIn() async => (await _s.read(key: _signedIn)) == '1';
+
+  /// Records / clears the signed-in session flag. Clearing is written as '0'
+  /// (one write, no delete race) and falls back to delete if the write fails;
+  /// it throws only if both fail.
+  Future<void> setSignedIn(bool value) async {
+    if (value) {
+      await _s.write(key: _signedIn, value: '1');
+      return;
+    }
+    try {
+      await _s.write(key: _signedIn, value: '0');
+    } catch (_) {
+      await _s.delete(key: _signedIn);
+    }
+  }
+
   /// Email is written LAST, so a half-finished write never counts as an account.
+  /// The account is created already signed in (setup is a password-equivalent
+  /// authentication); the flag is written before the email for the same reason.
   Future<void> saveAccount({
     required String email,
     required StoredSecret password,
@@ -69,6 +98,7 @@ class CredentialStore {
     await _s.write(key: _pinSalt, value: base64Encode(pin.salt));
     await _s.write(key: _pinHash, value: base64Encode(pin.hash));
     await _s.write(key: _bio, value: biometricEnabled ? '1' : '0');
+    await _s.write(key: _signedIn, value: '1');
     await _s.write(key: _email, value: email);
   }
 

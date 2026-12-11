@@ -34,6 +34,22 @@ class _MemStorage implements FlutterSecureStorage {
   }
 }
 
+/// Storage whose writes to the signed-in flag can be made to fail.
+class _FlakyWriteStorage extends _MemStorage {
+  bool failSignedInWrites = false;
+
+  @override
+  dynamic noSuchMethod(Invocation i) {
+    final key = i.namedArguments[#key] as String?;
+    if (failSignedInWrites &&
+        key == 'auth.signed_in' &&
+        (i.memberName == #write || i.memberName == #delete)) {
+      return Future<void>.error(StateError('write failed'));
+    }
+    return super.noSuchMethod(i);
+  }
+}
+
 class _FakeBio implements BiometricService {
   bool available = true;
   bool result = true;
@@ -88,12 +104,32 @@ Future<ProviderContainer> _provisionedAtLock(
   return c;
 }
 
-/// Simulated app restart: new container, same secure storage.
-Future<ProviderContainer> _restartToLock(
+/// Simulated app restart: new container, same secure storage. Every restart
+/// must be locked, so this never expects `unlocked`.
+Future<ProviderContainer> _restart(
     _MemStorage s, _FakeBio bio, _Clock clock) async {
   final c = _boot(s, bio, clock);
   await pumpEventQueue();
-  expect(_stage(c), AuthStage.loggedOut, reason: 'restart is never unlocked');
+  expect(_stage(c), isNot(AuthStage.unlocked), reason: 'restart is never unlocked');
+  return c;
+}
+
+/// Restart of a signed-in install: goes straight to the PIN / biometric
+/// screen (no email + password step).
+Future<ProviderContainer> _restartToLock(
+    _MemStorage s, _FakeBio bio, _Clock clock) async {
+  final c = await _restart(s, bio, clock);
+  expect(_stage(c), AuthStage.needsSecondFactor);
+  return c;
+}
+
+/// Restart of an install that is NOT signed in (explicit logout, forced
+/// re-login, or an install from before the signed-in flag existed): shows the
+/// email + password step, then the second factor.
+Future<ProviderContainer> _restartViaPassword(
+    _MemStorage s, _FakeBio bio, _Clock clock) async {
+  final c = await _restart(s, bio, clock);
+  expect(_stage(c), AuthStage.loggedOut);
   expect(await _auth(c).login(_email, _password), isNull);
   expect(_stage(c), AuthStage.needsSecondFactor);
   return c;
@@ -324,6 +360,209 @@ void main() {
     });
   });
 
+  group('startup auth stage (signed-in session persistence)', () {
+    test('restart after setup starts at the PIN screen, never unlocked',
+        () async {
+      final s = _MemStorage();
+      final clock = _Clock();
+      var c = _boot(s, _FakeBio(), clock);
+      await pumpEventQueue();
+      expect(await _auth(c).setup(_email, _password, _pin), isNull);
+      expect(_stage(c), AuthStage.unlocked);
+      expect(s.map['auth.signed_in'], '1');
+
+      // Back button / swipe from recents / reboot while UNLOCKED.
+      c = await _restartToLock(s, _FakeBio(), clock);
+      expect(await _auth(c).unlockWithPin(_wrongPin), 'Wrong PIN.');
+      expect(await _auth(c).unlockWithPin(_pin), isNull);
+      expect(_stage(c), AuthStage.unlocked);
+    });
+
+    test('restart after a password sign-in starts at the PIN screen', () async {
+      final s = _MemStorage();
+      final clock = _Clock();
+      var c = await _provisionedAtLock(s, _FakeBio(), clock);
+      _auth(c).logout();
+      await pumpEventQueue();
+      c = await _restartViaPassword(s, _FakeBio(), clock);
+      expect(s.map['auth.signed_in'], '1');
+
+      c = await _restartToLock(s, _FakeBio(), clock);
+      expect(await _auth(c).unlockWithPin(_pin), isNull);
+    });
+
+    test('lock() keeps the signed-in flag; restart stays at the PIN screen',
+        () async {
+      final s = _MemStorage();
+      final clock = _Clock();
+      final c = await _provisionedAtLock(s, _FakeBio(), clock);
+      await pumpEventQueue();
+      expect(s.map['auth.signed_in'], '1');
+      expect(_stage(c), AuthStage.needsSecondFactor);
+      await _restartToLock(s, _FakeBio(), clock);
+    });
+
+    test('restart after explicit logout() starts at email + password',
+        () async {
+      final s = _MemStorage();
+      final clock = _Clock();
+      final c = await _provisionedAtLock(s, _FakeBio(), clock);
+      expect(await _auth(c).unlockWithPin(_pin), isNull);
+      _auth(c).logout();
+      expect(_stage(c), AuthStage.loggedOut);
+      await pumpEventQueue();
+      expect(s.map['auth.signed_in'], '0');
+
+      final c2 = await _restart(s, _FakeBio(), clock);
+      expect(_stage(c2), AuthStage.loggedOut);
+      // PIN alone must not be accepted while signed out.
+      expect(await _auth(c2).unlockWithPin(_pin), 'Not available.');
+    });
+
+    test('logout() from the lock screen also clears the flag', () async {
+      final s = _MemStorage();
+      final clock = _Clock();
+      final c = await _provisionedAtLock(s, _FakeBio(), clock);
+      _auth(c).logout();
+      await pumpEventQueue();
+      final c2 = await _restart(s, _FakeBio(), clock);
+      expect(_stage(c2), AuthStage.loggedOut);
+    });
+
+    test('restart after 10 wrong PINs starts at email + password', () async {
+      final s = _MemStorage();
+      final clock = _Clock();
+      final c = await _provisionedAtLock(s, _FakeBio(), clock);
+      for (var i = 0; i < 10; i++) {
+        clock.now = clock.now.add(const Duration(hours: 1));
+        await _auth(c).unlockWithPin(_wrongPin);
+      }
+      expect(_stage(c), AuthStage.loggedOut);
+      expect(s.map['auth.signed_in'], '0');
+
+      // Restarting cannot bypass the forced re-login.
+      final c2 = await _restart(s, _FakeBio(), clock);
+      expect(_stage(c2), AuthStage.loggedOut);
+      expect(await _auth(c2).unlockWithPin(_pin), 'Not available.');
+
+      // After the password, the PIN works again (counter was reset).
+      expect(await _auth(c2).login(_email, _password), isNull);
+      expect(await _auth(c2).unlockWithPin(_pin), isNull);
+    });
+
+    test('forced sign-out sticks even if the flag cannot be cleared', () async {
+      final s = _FlakyWriteStorage();
+      final clock = _Clock();
+      final c = await _provisionedAtLock(s, _FakeBio(), clock);
+      for (var i = 0; i < 9; i++) {
+        clock.now = clock.now.add(const Duration(hours: 1));
+        await _auth(c).unlockWithPin(_wrongPin);
+      }
+      s.failSignedInWrites = true; // clearing the flag will fail
+      clock.now = clock.now.add(const Duration(hours: 1));
+      await _auth(c).unlockWithPin(_wrongPin);
+      expect(_stage(c), AuthStage.loggedOut, reason: 'this session is signed out');
+      expect(s.map['auth.signed_in'], '1', reason: 'flag could not be cleared');
+
+      // Restart lands on the PIN screen, but the counter is still at 10:
+      // the lockout is active and one more wrong PIN signs out again.
+      s.failSignedInWrites = false;
+      final c2 = await _restartToLock(s, _FakeBio(), clock);
+      expect(await _auth(c2).unlockWithPin(_pin), startsWith('Too many attempts'));
+      clock.now = clock.now.add(const Duration(hours: 1));
+      await _auth(c2).unlockWithPin(_wrongPin);
+      expect(_stage(c2), AuthStage.loggedOut);
+      expect(s.map['auth.signed_in'], '0');
+    });
+
+    test('PIN lockout stays active after restart and still blocks biometrics',
+        () async {
+      final s = _MemStorage();
+      final clock = _Clock();
+      final bio = _FakeBio();
+      var c = await _provisionedAtLock(s, bio, clock);
+      for (var i = 0; i < 5; i++) {
+        await _auth(c).unlockWithPin(_wrongPin);
+      }
+      c = await _restartToLock(s, bio, clock);
+      expect(await _auth(c).unlockWithBiometric(), isFalse);
+      expect(bio.calls, 0, reason: 'prompt must not open during lockout');
+      expect(await _auth(c).unlockWithPin(_pin), startsWith('Too many attempts'));
+      expect(_stage(c), AuthStage.needsSecondFactor);
+
+      clock.now = clock.now.add(const Duration(seconds: 31));
+      expect(await _auth(c).unlockWithBiometric(), isTrue);
+      expect(_stage(c), AuthStage.unlocked);
+    });
+
+    test('secure storage read failure on startup fails closed to loggedOut',
+        () async {
+      final s = _MemStorage();
+      final clock = _Clock();
+      await _provisionedAtLock(s, _FakeBio(), clock);
+      s.failReads = true;
+      final c = _boot(s, _FakeBio(), clock);
+      await pumpEventQueue();
+      expect(_stage(c), AuthStage.loggedOut);
+    });
+
+    test('invalid or corrupted session state fails closed to loggedOut',
+        () async {
+      for (final bad in ['', 'true', '2', 'garbage']) {
+        final s = _MemStorage();
+        final clock = _Clock();
+        await _provisionedAtLock(s, _FakeBio(), clock);
+        s.map['auth.signed_in'] = bad;
+        final c = await _restart(s, _FakeBio(), clock);
+        expect(_stage(c), AuthStage.loggedOut, reason: 'flag "$bad"');
+      }
+      // Flag says signed in, but the PIN record is unusable.
+      final s = _MemStorage();
+      final clock = _Clock();
+      await _provisionedAtLock(s, _FakeBio(), clock);
+      s.map['auth.pin_v2'] = 'garbage';
+      expect(_stage(await _restart(s, _FakeBio(), clock)), AuthStage.loggedOut);
+      s.map.remove('auth.pin_v2');
+      s.map.remove('auth.pin_salt');
+      s.map.remove('auth.pin_hash');
+      expect(_stage(await _restart(s, _FakeBio(), clock)), AuthStage.loggedOut);
+    });
+
+    test('existing install without a flag goes to loggedOut once, then '
+        'straight to the PIN screen after one password sign-in', () async {
+      final s = _MemStorage();
+      final clock = _Clock();
+      await _provisionedAtLock(s, _FakeBio(), clock);
+      s.map.remove('auth.signed_in'); // state written by the previous version
+
+      var c = await _restart(s, _FakeBio(), clock);
+      expect(_stage(c), AuthStage.loggedOut);
+      expect(await _auth(c).login(_email, _password), isNull);
+      expect(s.map['auth.signed_in'], '1');
+
+      c = await _restartToLock(s, _FakeBio(), clock);
+      expect(await _auth(c).unlockWithPin(_pin), isNull);
+    });
+
+    test('no account -> needsSetup; failed sign-in does not set the flag',
+        () async {
+      final s = _MemStorage();
+      final clock = _Clock();
+      final fresh = await _restart(s, _FakeBio(), clock);
+      expect(_stage(fresh), AuthStage.needsSetup);
+
+      final s2 = _MemStorage();
+      final c = await _provisionedAtLock(s2, _FakeBio(), clock);
+      _auth(c).logout();
+      await pumpEventQueue();
+      final c2 = await _restart(s2, _FakeBio(), clock);
+      expect(await _auth(c2).login(_email, 'wrong-password-123'),
+          'Invalid email or password.');
+      expect(s2.map['auth.signed_in'], '0');
+      expect(_stage(await _restart(s2, _FakeBio(), clock)), AuthStage.loggedOut);
+    });
+  });
+
   group('storage format and error hygiene', () {
     test('legacy two-key PIN still verifies; changing the PIN upgrades it',
         () async {
@@ -340,8 +579,10 @@ void main() {
         biometricEnabled: false,
       );
       expect(s.map.containsKey('auth.pin_v2'), isFalse);
+      s.map.remove('auth.signed_in'); // older versions never wrote this flag
 
-      var c = await _restartToLock(s, _FakeBio(), clock);
+      // First launch after the update: password once (flag gets saved).
+      var c = await _restartViaPassword(s, _FakeBio(), clock);
       expect(await _auth(c).unlockWithPin(_pin), isNull);
 
       expect(await _auth(c).changePin(_password, '246810'), isNull);

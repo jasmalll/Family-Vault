@@ -55,6 +55,28 @@ class AuthController extends Notifier<AuthStage> {
 
   bool _bioInFlight = false;
 
+  // Writes of the persisted signed-in flag run strictly in the order they were
+  // requested, so a slow "sign out" write can never land after a later
+  // "sign in" write (or the other way round).
+  Future<bool> _sessionTail = Future<bool>.value(true);
+
+  /// Returns true when the flag was written. Never throws.
+  Future<bool> _persistSignedIn(bool value) {
+    final next = _sessionTail.then((_) async {
+      try {
+        await _store.setSignedIn(value);
+        return true;
+      } catch (_) {
+        // If a "signed in" write fails the next cold start asks for the
+        // password again (safe). A failed "signed out" write was already
+        // retried inside setSignedIn(false); see the 10-failure path.
+        return false;
+      }
+    });
+    _sessionTail = next;
+    return next;
+  }
+
   @override
   AuthStage build() {
     Future.microtask(_init);
@@ -63,11 +85,31 @@ class AuthController extends Notifier<AuthStage> {
 
   Future<void> _init() async {
     // Every launch starts locked: the only stages reachable from here are
-    // needsSetup (no account) and loggedOut. An unreadable store fails closed.
+    // needsSetup, loggedOut and needsSecondFactor - NEVER unlocked.
+    //
+    //  * no account                         -> needsSetup
+    //  * account + persisted signed-in flag -> needsSecondFactor (PIN/biometric)
+    //  * account, no flag (explicit logout, forced re-login after 10 wrong
+    //    PINs, or an install that predates this flag) -> loggedOut
+    //  * ANY storage error / unreadable or corrupt state -> loggedOut
     try {
-      state = await _store.hasAccount()
-          ? AuthStage.loggedOut
-          : AuthStage.needsSetup;
+      if (!await _store.hasAccount()) {
+        state = AuthStage.needsSetup;
+        return;
+      }
+      var resume = await _store.isSignedIn();
+      if (resume) {
+        // A signed-in flag without a usable PIN record is corrupt: the lock
+        // screen could never be passed, so require the password instead.
+        final pin = await _store.readPin();
+        if (pin == null) {
+          resume = false;
+        } else {
+          FileCrypto.zeroize(pin.hash);
+          FileCrypto.zeroize(pin.salt);
+        }
+      }
+      state = resume ? AuthStage.needsSecondFactor : AuthStage.loggedOut;
     } catch (_) {
       state = AuthStage.loggedOut;
     }
@@ -108,6 +150,7 @@ class AuthController extends Notifier<AuthStage> {
     } catch (_) {
       return _genericError;
     }
+    // saveAccount() persisted the signed-in flag together with the account.
     state = AuthStage.unlocked;
     return null;
   }
@@ -137,6 +180,10 @@ class AuthController extends Notifier<AuthStage> {
             return 'Invalid email or password.';
           }
           await _store.clearFailures('pw');
+          // Remember the password sign-in so a later cold start can go
+          // straight to the PIN / biometric screen. Never grants unlocked.
+          await _persistSignedIn(true);
+          if (state != AuthStage.loggedOut) return 'Not available.';
           state = AuthStage.needsSecondFactor;
           return null;
         } catch (_) {
@@ -201,7 +248,18 @@ class AuthController extends Notifier<AuthStage> {
           }
           final n = await _recordFailure('pin');
           if (n >= _maxPinFailures) {
-            await _store.clearFailures('pin');
+            // Forced sign-out must survive a restart: drop the persisted
+            // signed-in flag FIRST, then reset the PIN counter. If the flag
+            // cannot be cleared the counter is kept, so the persisted lockout
+            // still applies after a restart and the next wrong PIN forces the
+            // sign-out again.
+            if (await _persistSignedIn(false)) {
+              try {
+                await _store.clearFailures('pin');
+              } catch (_) {
+                // Counter stays; sign-out below still happens.
+              }
+            }
             state = AuthStage.loggedOut; // must pass the password step again
             return 'Too many wrong PINs. Please sign in again.';
           }
@@ -280,10 +338,12 @@ class AuthController extends Notifier<AuthStage> {
     _leaveUnlocked(AuthStage.needsSecondFactor);
   }
 
-  /// Full sign-out: requires email + password again.
+  /// Full sign-out: requires email + password again, now and after a restart
+  /// (the persisted signed-in flag is cleared).
   void logout() {
     if (state == AuthStage.needsSetup || state == AuthStage.loading) return;
     _leaveUnlocked(AuthStage.loggedOut);
+    unawaited(_persistSignedIn(false));
   }
 
   /// State changes FIRST (so nothing can re-open the vault while locked), then
