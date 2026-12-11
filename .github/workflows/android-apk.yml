@@ -26,8 +26,11 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Accept Android SDK licenses
+        shell: bash
+        run: |
+          ANDROID_SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          yes | "$ANDROID_SDK/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
 
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
@@ -60,8 +63,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          ANDROID_SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           APK="build/app/outputs/flutter-apk/app-release.apk"
-          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
+          APKSIGNER="$(find "$ANDROID_SDK/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
 
           if [[ ! -f "$APK" ]]; then
             echo "ERROR: Release APK was not created: $APK"
@@ -78,8 +82,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          ANDROID_SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           APK="build/app/outputs/flutter-apk/app-release.apk"
-          APKANALYZER="$(find "$ANDROID_HOME" -type f -name apkanalyzer | head -n 1)"
+          APKANALYZER="$(find "$ANDROID_SDK/cmdline-tools" -type f -name apkanalyzer | sort -V | tail -n 1)"
 
           if [[ -z "$APKANALYZER" ]]; then
             echo "ERROR: apkanalyzer was not found in Android SDK."
@@ -122,3 +127,4 @@ jobs:
           path: manifest.txt
           if-no-files-found: ignore
           retention-days: 14
+
